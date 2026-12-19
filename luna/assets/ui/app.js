@@ -1358,6 +1358,7 @@ const resultsShowcase = document.getElementById('resultsShowcase');
 const shortsGalleryGrid = document.getElementById('shortsGalleryGrid');
 const batchZipDownloadBtn = document.getElementById('batchZipDownloadBtn');
 const resultsCountNotice = document.getElementById('resultsCountNotice');
+const resultsTokenUsage = document.getElementById('resultsTokenUsage');
 
 // Paste Action
 async function pasteMainUrl() {
@@ -5219,6 +5220,24 @@ function renderOpusResults(data) {
     shortsGalleryGrid.className = 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 items-start';
   }
 
+  if (resultsTokenUsage) {
+    const tu = data.token_usage;
+    if (tu && (tu.total_tokens > 0 || tu.calls > 0)) {
+      const fmt = (n) => Number(n || 0).toLocaleString('id-ID');
+      const parts = [`${fmt(tu.total_tokens)} total`];
+      if (tu.input_tokens > 0) parts.push(`${fmt(tu.input_tokens)} in`);
+      if (tu.output_tokens > 0) parts.push(`${fmt(tu.output_tokens)} out`);
+      if (tu.thoughts_tokens > 0) parts.push(`${fmt(tu.thoughts_tokens)} thought`);
+      if (tu.calls > 0) parts.push(`${fmt(tu.calls)} call`);
+      const modelTag = tu.model_used ? ` · ${tu.model_used}` : '';
+      resultsTokenUsage.innerText = `Token: ${parts.join(' · ')}${modelTag}`;
+      resultsTokenUsage.classList.remove('hidden');
+    } else {
+      resultsTokenUsage.innerText = '';
+      resultsTokenUsage.classList.add('hidden');
+    }
+  }
+
   items.forEach((item, idx) => {
     const card = document.createElement('div');
     card.id = `studio-card-${idx}`;
@@ -6911,6 +6930,7 @@ function selectAntigravityProfile(profile) {
   if (hidden) hidden.value = nextProfile;
   syncAntigravityProfileUI();
   closeMenu('antigravityProfileMenu');
+  setAntigravityLoginCodeRow(false);
   setAntigravityActionStatus('');
   syncSettingsDirtyState();
   loadAntigravityStatus(nextProfile);
@@ -6951,6 +6971,7 @@ function setAntigravityBusy(busyAction) {
   antigravityActionBusy = Boolean(busyAction);
   const loginBtn = document.getElementById('btnAntigravityLogin');
   const testBtn = document.getElementById('btnAntigravityTest');
+  const completeBtn = document.getElementById('btnAntigravityCompleteLogin');
   if (loginBtn) {
     loginBtn.disabled = antigravityActionBusy;
     loginBtn.setAttribute('aria-busy', busyAction === 'login' ? 'true' : 'false');
@@ -6960,6 +6981,19 @@ function setAntigravityBusy(busyAction) {
     testBtn.disabled = antigravityActionBusy;
     testBtn.setAttribute('aria-busy', busyAction === 'test' ? 'true' : 'false');
     testBtn.textContent = busyAction === 'test' ? 'Menguji...' : 'Tes Koneksi';
+  }
+  if (completeBtn) {
+    completeBtn.disabled = antigravityActionBusy;
+    completeBtn.textContent = busyAction === 'login' ? 'Menyelesaikan...' : 'Selesaikan Login';
+  }
+}
+
+function setAntigravityLoginCodeRow(visible) {
+  const row = document.getElementById('antigravityLoginCodeRow');
+  if (row) row.classList.toggle('hidden', !visible);
+  if (!visible) {
+    const input = document.getElementById('inputAntigravityAuthCode');
+    if (input) input.value = '';
   }
 }
 
@@ -6993,7 +7027,7 @@ async function loadAntigravityStatus(profileOverride) {
     } else if (data.authenticated_hint) {
       setAntigravityStatusBadge(
         'ready',
-        'Siap · Sesi tersedia',
+        'Siap · Terhubung',
         `Profil "${data.active_profile || profile}" · Binary: ${data.binary_path || 'terdeteksi'}`
       );
     } else {
@@ -7082,9 +7116,10 @@ async function createAntigravityProfile() {
 async function runAntigravityLogin() {
   if (antigravityActionBusy) return;
   const profile = getSelectedAntigravityProfile();
+  const loginTab = window.open('', '_blank');
   setAntigravityBusy('login');
   setAntigravityActionStatus(
-    `Membuka login Google untuk profil '${profile}'... Selesaikan di browser.`,
+    `Menyiapkan tautan login Google untuk profil '${profile}'...`,
     'busy'
   );
   try {
@@ -7095,12 +7130,67 @@ async function runAntigravityLogin() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) {
+      if (loginTab && !loginTab.closed) loginTab.close();
+      const errMsg = data.detail || 'Login Antigravity gagal.';
+      setAntigravityActionStatus(`✗ ${errMsg}`, 'error');
+      showToast(errMsg, true);
+      return;
+    }
+    if (data.auth_url) {
+      if (loginTab && !loginTab.closed) {
+        loginTab.location.href = data.auth_url;
+      } else {
+        window.open(data.auth_url, '_blank', 'noopener');
+      }
+      setAntigravityLoginCodeRow(true);
+      setAntigravityActionStatus(
+        '1) Selesaikan login Google di tab yang terbuka. 2) Salin URL halaman terakhir atau kode otorisasi, tempel di bawah, lalu klik Selesaikan Login.',
+        'busy'
+      );
+      document.getElementById('inputAntigravityAuthCode')?.focus();
+      return;
+    }
+    const msg = data.message || `Profil '${profile}' berhasil login.`;
+    setAntigravityActionStatus(`✓ ${msg}`, 'success');
+    showToast(data.message || 'Login Antigravity berhasil');
+    await loadAntigravityStatus(profile);
+  } catch (err) {
+    if (loginTab && !loginTab.closed) loginTab.close();
+    const errMsg = 'Tidak dapat menghubungi endpoint login Antigravity.';
+    setAntigravityActionStatus(`✗ ${errMsg}`, 'error');
+    showToast(errMsg, true);
+  } finally {
+    setAntigravityBusy(null);
+  }
+}
+
+async function completeAntigravityLogin() {
+  if (antigravityActionBusy) return;
+  const profile = getSelectedAntigravityProfile();
+  const input = document.getElementById('inputAntigravityAuthCode');
+  const code = (input?.value || '').trim();
+  if (!code) {
+    setAntigravityActionStatus('✗ Tempel URL callback atau kode otorisasi dari Google terlebih dahulu.', 'error');
+    input?.focus();
+    return;
+  }
+  setAntigravityBusy('login');
+  setAntigravityActionStatus(`Menyelesaikan login Google untuk profil '${profile}'...`, 'busy');
+  try {
+    const res = await fetch('/api/antigravity/login/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile, code }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
       const errMsg = data.detail || 'Login Antigravity gagal.';
       setAntigravityActionStatus(`✗ ${errMsg}`, 'error');
       showToast(errMsg, true);
       return;
     }
     const msg = data.message || `Profil '${profile}' berhasil login.`;
+    setAntigravityLoginCodeRow(false);
     setAntigravityActionStatus(`✓ ${msg}`, 'success');
     showToast(data.message || 'Login Antigravity berhasil');
     await loadAntigravityStatus(profile);
@@ -7110,6 +7200,127 @@ async function runAntigravityLogin() {
     showToast(errMsg, true);
   } finally {
     setAntigravityBusy(null);
+  }
+}
+
+function populateAntigravityModels(models, currentModel) {
+  const select = document.getElementById('selectAntigravityModel');
+  const input = document.getElementById('inputAntigravityModel');
+  if (!select) return;
+  const list = Array.isArray(models) ? models : [];
+  const saved = (input?.value || currentModel || '').trim();
+  select.innerHTML = '';
+  const defaultOpt = document.createElement('option');
+  defaultOpt.value = '';
+  defaultOpt.textContent = 'Bawaan Antigravity';
+  select.appendChild(defaultOpt);
+  list.forEach((m) => {
+    if (!m || !m.id) return;
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    opt.textContent = m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id;
+    select.appendChild(opt);
+  });
+  if (saved && Array.from(select.options).some((o) => o.value === saved)) {
+    select.value = saved;
+  } else {
+    select.value = '';
+  }
+}
+
+function onAntigravityModelSelectChange(value) {
+  const input = document.getElementById('inputAntigravityModel');
+  if (input) input.value = value || '';
+  if (typeof syncSettingsDirtyState === 'function') syncSettingsDirtyState();
+}
+
+function hasUnsavedAntigravityChanges() {
+  if (!savedSettingsSnapshot) return false;
+  const cur = getSettingsSnapshot();
+  return ['llm_provider', 'antigravity_bin', 'antigravity_model', 'antigravity_profile'].some(
+    (k) => cur[k] !== savedSettingsSnapshot[k]
+  );
+}
+
+function syncAntigravitySaveButtonState() {
+  const btn = document.getElementById('btnAntigravitySave');
+  if (!btn) return;
+  const dirty = hasUnsavedAntigravityChanges();
+  btn.classList.toggle('pill-btn-primary', dirty);
+  btn.classList.toggle('pill-btn-charcoal', !dirty);
+  btn.textContent = dirty ? 'Simpan *' : 'Simpan';
+}
+
+async function saveAntigravitySettings() {
+  if (antigravityActionBusy) return;
+  const btn = document.getElementById('btnAntigravitySave');
+  const payload = {
+    llm_provider: document.getElementById('selectLlmProvider')?.value,
+    antigravity_bin: (document.getElementById('inputAntigravityBin')?.value || '').trim(),
+    antigravity_model: (document.getElementById('inputAntigravityModel')?.value || '').trim(),
+    antigravity_profile: (document.getElementById('selectAntigravityProfile')?.value || 'default').trim() || 'default',
+  };
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Menyimpan...';
+  }
+  setAntigravityActionStatus('Menyimpan pengaturan Antigravity...', 'busy');
+  try {
+    const res = await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || 'Gagal menyimpan pengaturan Antigravity.');
+    }
+    if (savedSettingsSnapshot) {
+      savedSettingsSnapshot.llm_provider = payload.llm_provider || '';
+      savedSettingsSnapshot.antigravity_bin = payload.antigravity_bin;
+      savedSettingsSnapshot.antigravity_model = payload.antigravity_model;
+      savedSettingsSnapshot.antigravity_profile = payload.antigravity_profile;
+    }
+    syncSettingsDirtyState();
+    setAntigravityActionStatus(
+      `✓ Tersimpan (profil: '${payload.antigravity_profile}', model: '${payload.antigravity_model || 'bawaan'}').`,
+      'success'
+    );
+    if (typeof loadAntigravityStatus === 'function') {
+      loadAntigravityStatus(payload.antigravity_profile);
+    }
+  } catch (err) {
+    setAntigravityActionStatus(`✗ ${err.message || 'Gagal menyimpan pengaturan.'}`, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+    syncAntigravitySaveButtonState();
+  }
+}
+
+async function loadAntigravityModels() {
+  if (antigravityActionBusy) return;
+  const profile = getSelectedAntigravityProfile();
+  const btn = document.getElementById('btnAntigravityLoadModels');
+  if (btn) btn.disabled = true;
+  setAntigravityActionStatus(`Memuat daftar model untuk profil '${profile}'...`, 'busy');
+  try {
+    const res = await fetch(`/api/antigravity/models?profile=${encodeURIComponent(profile)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      setAntigravityActionStatus(`✗ ${data.detail || 'Gagal memuat daftar model.'}`, 'error');
+      return;
+    }
+    const models = Array.isArray(data.models) ? data.models : [];
+    populateAntigravityModels(models, data.current_model || '');
+    if (models.length) {
+      setAntigravityActionStatus(`✓ ${models.length} model tersedia pada profil '${profile}'.`, 'success');
+    } else {
+      setAntigravityActionStatus(`ℹ Server ACP tidak mengembalikan daftar model. Gunakan bawaan atau ketik manual.`, 'info');
+    }
+  } catch (err) {
+    setAntigravityActionStatus('✗ Tidak dapat menghubungi endpoint model Antigravity.', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -7130,6 +7341,9 @@ async function testAntigravityConnection() {
       const errMsg = data.detail || 'Tes koneksi Antigravity gagal.';
       setAntigravityActionStatus(`✗ ${errMsg}`, 'error');
       return;
+    }
+    if (Array.isArray(data.models) && data.models.length) {
+      populateAntigravityModels(data.models, data.current_model || '');
     }
     setAntigravityActionStatus(
       `✓ ${data.message || 'Koneksi Antigravity ACP berhasil.'}`,
@@ -7309,6 +7523,7 @@ function syncSettingsDirtyState() {
     return;
   }
   const isDirty = hasUnsavedSettingsChanges();
+  if (typeof syncAntigravitySaveButtonState === 'function') syncAntigravitySaveButtonState();
   if (isDirty) {
     if (!settingsPromptToastId || !lunaToast.has(settingsPromptToastId)) {
       settingsPromptToastId = lunaToast.add({

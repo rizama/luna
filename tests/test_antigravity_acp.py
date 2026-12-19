@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -43,9 +44,6 @@ class _ScriptChannel:
     def flush(self):
         pass
 
-    def fileno(self):
-        return 0
-
     def read1(self, _n=4096):
         if self.pos < len(self.incoming):
             line = self.incoming[self.pos]
@@ -60,6 +58,41 @@ class _ScriptChannel:
 
     def close(self):
         self.closed = True
+
+
+class _LoginProc:
+    """Minimal interactive `acp --login` child: prints a URL, waits for a pasted line."""
+
+    def __init__(self, url="https://accounts.google.com/o/oauth2/auth?state=1", exit_code=0, lines=None):
+        self.stdin = _ScriptChannel()
+        text = lines if lines is not None else (
+            "Open this link in a browser to log in with Google:\n\n"
+            f"  {url}\n\n"
+            "Then paste the authorization code, or the full URL of the page you land on, and press Enter:\n"
+        )
+        self.stdout = io.BytesIO(text.encode("utf-8"))
+        self.returncode = None
+        self.exit_code = exit_code
+        self.terminated = False
+        self.killed = False
+        self.pid = 4243
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.stdin.buffer:
+            self.returncode = self.exit_code
+            return self.returncode
+        raise subprocess.TimeoutExpired("antigravity-login", timeout or 0)
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = 0
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
 
 
 class _FakeProc:
@@ -181,7 +214,7 @@ class TestAcpClient(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = tmp
-        env = patch.dict(os.environ, {"ANTIGRAVITY_DATA_DIR": tmp.name, "ANTIGRAVITY_BIN": "/fake/agy"})
+        env = patch.dict(os.environ, {"ANTIGRAVITY_DATA_DIR": tmp.name, "ANTIGRAVITY_BIN": "/fake/agy", "ANTIGRAVITY_PROFILE": "default"})
         env.start()
         self.addCleanup(env.stop)
 
@@ -203,7 +236,9 @@ class TestAcpClient(unittest.TestCase):
         self.assertEqual(result, '{"clips": []}')
         cmd = popen.call_args[0][0]
         self.assertEqual(cmd[:3], ["/fake/agy", "acp", "--stdio"])
-        self.assertIn("--gemini-dir=gemini", cmd)
+        gemini_arg = next(arg for arg in cmd if arg.startswith("--gemini-dir="))
+        self.assertTrue(os.path.isabs(gemini_arg.split("=", 1)[1]))
+        self.assertIn("default", gemini_arg)
         self.assertIn("--app-data-dir=app-data", cmd)
         self.assertIn("cwd", popen.call_args[1])
         self.assertEqual([m["method"] for m in _requests(proc)], ["initialize", "session/new", "session/prompt"])
@@ -214,12 +249,52 @@ class TestAcpClient(unittest.TestCase):
         result, _popen = self._complete(proc)
         self.assertEqual(result, "plain answer")
 
-    def test_complete_passes_model_flag(self):
-        proc = _FakeProc(_SCRIPT_OK)
+    def test_complete_passes_model_via_acp(self):
+        proc = _FakeProc([
+            _ok(1, {}),
+            _ok(2, {"sessionId": "s-1", "models": {"currentModelId": "default", "availableModels": [{"modelId": "gemini-x", "name": "Gemini X"}]}}),
+            _ok(3, {}),
+            json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": '{"clips": []}'}}}}),
+            _ok(4, {"stopReason": "end_turn"}),
+        ])
         self._complete(proc, model="gemini-x")
         cmd = acp._stdio_command("/fake/agy", "default", "gemini-x")
-        self.assertIn("--model", cmd)
-        self.assertIn("gemini-x", cmd)
+        self.assertNotIn("--model", cmd)
+        reqs = _requests(proc)
+        self.assertEqual([m["method"] for m in reqs], ["initialize", "session/new", "session/set_model", "session/prompt"])
+        self.assertEqual(reqs[2]["params"], {"sessionId": "s-1", "modelId": "gemini-x"})
+
+    def test_complete_captures_usage_into_usage_out(self):
+        proc = _FakeProc([
+            _ok(1, {}),
+            _ok(2, {"sessionId": "s-1", "models": {"currentModelId": "default", "availableModels": [{"modelId": "gemini-x", "name": "Gemini X"}]}}),
+            _ok(3, {}),
+            json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OK"}}}}),
+            _ok(4, {
+                "stopReason": "end_turn",
+                "usage": {
+                    "inputTokens": 11550,
+                    "outputTokens": 12,
+                    "cachedReadTokens": 100,
+                    "cachedWriteTokens": 0,
+                    "thoughtTokens": 10,
+                    "totalTokens": 11562,
+                },
+            }),
+        ])
+        usage_out = {}
+        result, _popen = self._complete(proc, model="gemini-x", usage_out=usage_out)
+        self.assertEqual(result, "OK")
+        self.assertEqual(usage_out, {
+            "input_tokens": 11550,
+            "output_tokens": 12,
+            "cached_read_tokens": 100,
+            "cached_write_tokens": 0,
+            "thoughts_tokens": 10,
+            "total_tokens": 11562,
+            "model_used": "gemini-x",
+            "finish_reason": "end_turn",
+        })
 
     def test_complete_sends_cancel_before_start(self):
         cancel = threading.Event()
@@ -294,7 +369,7 @@ class TestAcpClient(unittest.TestCase):
             with self.assertRaises(acp.AntigravityError):
                 acp.handshake("default")
             with self.assertRaises(acp.AntigravityError):
-                acp.run_login("default", binary="/fake/agy")
+                acp.start_login("default", binary="/fake/agy")
 
     def test_child_exit_before_reply_is_reported(self):
         proc = _FakeProc([])
@@ -313,62 +388,112 @@ class TestLogin(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def test_login_runs_official_login_with_profile_dirs(self):
-        proc = _FakeProc(returncode=0)
+    def test_start_login_runs_official_login_and_returns_url(self):
+        proc = _LoginProc()
         with patch.object(acp.subprocess, "Popen", return_value=proc) as popen:
-            res = acp.run_login("work", binary="/fake/agy")
+            res = acp.start_login("work", binary="/fake/agy")
+        try:
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["needs_code"])
+            self.assertEqual(res["auth_url"], "https://accounts.google.com/o/oauth2/auth?state=1")
+            cmd = popen.call_args[0][0]
+            self.assertEqual(cmd[:3], ["/fake/agy", "acp", "--login"])
+            gemini_arg = next(arg for arg in cmd if arg.startswith("--gemini-dir="))
+            self.assertTrue(os.path.isabs(gemini_arg.split("=", 1)[1]))
+            self.assertIn("work", gemini_arg)
+            self.assertIn("--app-data-dir=app-data", cmd)
+            self.assertIn("work", popen.call_args[1]["cwd"])
+            self.assertIsNotNone(popen.call_args[1]["stdin"])
+        finally:
+            acp._close_session("work", acp._LOGIN_SESSIONS["work"])
+
+    def test_complete_login_sends_code_and_returns_ok(self):
+        proc = _LoginProc()
+        with patch.object(acp.subprocess, "Popen", return_value=proc):
+            acp.start_login("default", binary="/fake/agy")
+        res = acp.complete_login("default", "https://antigravity.google/oauth-callback?code=abc")
         self.assertTrue(res["ok"])
-        cmd = popen.call_args[0][0]
-        self.assertEqual(cmd[:3], ["/fake/agy", "acp", "--login"])
-        self.assertIn("--gemini-dir=gemini", cmd)
-        self.assertIn("--app-data-dir=app-data", cmd)
-        self.assertIn("work", popen.call_args[1]["cwd"])
-        self.assertIsNone(popen.call_args[1]["stdout"])
+        self.assertIn(b"oauth-callback?code=abc\n", bytes(proc.stdin.buffer))
+        self.assertNotIn("default", acp._LOGIN_SESSIONS)
 
     def test_login_failure_returns_error(self):
-        with patch.object(acp.subprocess, "Popen", return_value=_FakeProc(returncode=1)):
+        proc = _LoginProc(exit_code=1)
+        with patch.object(acp.subprocess, "Popen", return_value=proc):
+            acp.start_login("default", binary="/fake/agy")
+        with self.assertRaises(acp.AntigravityError) as ctx:
+            acp.complete_login("default", "code-123")
+        self.assertIn("exited with code 1", str(ctx.exception))
+
+    def test_start_login_failure_before_url_returns_error(self):
+        proc = _LoginProc(lines="boom\n")
+        proc.returncode = 1
+        with patch.object(acp.subprocess, "Popen", return_value=proc):
             with self.assertRaises(acp.AntigravityError) as ctx:
-                acp.run_login("default", binary="/fake/agy")
+                acp.start_login("default", binary="/fake/agy")
         self.assertIn("exited with code 1", str(ctx.exception))
 
     def test_login_is_locked_per_profile(self):
-        acp._ACTIVE_LOGINS.add("work")
-        try:
-            with patch.object(acp.subprocess, "Popen") as popen:
+        proc = _LoginProc()
+        with patch.object(acp.subprocess, "Popen", return_value=proc) as popen:
+            acp.start_login("work", binary="/fake/agy")
+            try:
                 with self.assertRaises(acp.AntigravityError) as ctx:
-                    acp.run_login("work", binary="/fake/agy")
-            self.assertIn("already running", str(ctx.exception))
-            popen.assert_not_called()
-        finally:
-            acp._ACTIVE_LOGINS.discard("work")
+                    acp.start_login("work", binary="/fake/agy")
+                self.assertIn("already running", str(ctx.exception))
+                self.assertEqual(popen.call_count, 1)
+            finally:
+                acp._close_session("work", acp._LOGIN_SESSIONS["work"])
+
+    def test_complete_login_requires_a_single_line_code(self):
+        with self.assertRaises(ValueError):
+            acp.complete_login("default", "   ")
+        with self.assertRaises(ValueError):
+            acp.complete_login("default", "line1\nline2")
+
+    def test_complete_login_without_session_is_reported(self):
+        with self.assertRaises(acp.AntigravityError) as ctx:
+            acp.complete_login("default", "code-123")
+        self.assertIn("No login is in progress", str(ctx.exception))
 
     def test_login_timeout_terminates_child(self):
-        class _Hanging(_FakeProc):
-            def poll(self):
-                return None
+        class _Hanging(_LoginProc):
+            def wait(self, timeout=None):
+                raise subprocess.TimeoutExpired("antigravity-login", timeout or 0)
 
         proc = _Hanging()
         with patch.object(acp.subprocess, "Popen", return_value=proc), patch(
             "luna.clipper.antigravity_acp._terminate_tree"
         ) as terminate:
+            acp.start_login("default", binary="/fake/agy")
             with self.assertRaises(acp.AntigravityError) as ctx:
-                acp.run_login("default", timeout_s=0.05, binary="/fake/agy")
+                acp.complete_login("default", "code-123")
         self.assertIn("timed out", str(ctx.exception))
         self.assertGreaterEqual(terminate.call_count, 1)
 
     def test_status_shape_and_missing_binary_message(self):
-        with patch.object(acp, "resolve_binary", return_value="/bin/agy"):
-            status = acp.get_status("default")
-        self.assertEqual(set(status), {
-            "binary_found", "binary_path", "active_profile", "profiles", "authenticated_hint", "error",
-        })
-        self.assertTrue(status["binary_found"])
-        self.assertIsNone(status["error"])
-        self.assertFalse(status["authenticated_hint"])
-        with patch.object(acp, "resolve_binary", return_value=None):
-            status = acp.get_status("default")
-        self.assertFalse(status["binary_found"])
-        self.assertIn("not found", status["error"])
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "GOOGLE_APPLICATION_CREDENTIALS": "",
+        }):
+            with patch.object(acp, "resolve_binary", return_value="/bin/agy"):
+                status = acp.get_status("default")
+            self.assertEqual(set(status), {
+                "binary_found", "binary_path", "active_profile", "profiles", "authenticated_hint", "error",
+            })
+            self.assertTrue(status["binary_found"])
+            self.assertIsNone(status["error"])
+            self.assertFalse(status["authenticated_hint"])
+            with patch.object(acp, "resolve_binary", return_value=None):
+                status = acp.get_status("default")
+            self.assertFalse(status["binary_found"])
+            self.assertIn("not found", status["error"])
+
+    def test_status_hint_counts_environment_api_key(self):
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "fake-key", "GOOGLE_API_KEY": "", "GOOGLE_APPLICATION_CREDENTIALS": "",
+        }):
+            with patch.object(acp, "resolve_binary", return_value="/bin/agy"):
+                status = acp.get_status("default")
+        self.assertTrue(status["authenticated_hint"])
 
     def test_profile_hint_never_reads_file_contents(self):
         acp.ensure_profile("work")
@@ -385,6 +510,7 @@ class TestRoutes(unittest.TestCase):
         env = patch.dict(os.environ, {
             "ANTIGRAVITY_DATA_DIR": tmp.name,
             "ANTIGRAVITY_BIN": "/fake/agy",
+            "ANTIGRAVITY_PROFILE": "default",
         })
         env.start()
         self.addCleanup(env.stop)
@@ -399,18 +525,41 @@ class TestRoutes(unittest.TestCase):
             "binary_found", "binary_path", "active_profile", "profiles", "authenticated_hint", "error",
         })
 
-    def test_login_route_and_conflict(self):
-        with patch.object(acp, "run_login", return_value={"ok": True, "profile": "default", "message": "ok"}):
+    def test_login_route_returns_auth_url_and_conflict(self):
+        started = {
+            "ok": True,
+            "profile": "default",
+            "auth_url": "https://accounts.google.com/o/oauth2/auth?state=1",
+            "needs_code": True,
+            "message": "ok",
+        }
+        with patch.object(acp, "start_login", return_value=started):
             res = self.client.post("/api/antigravity/login", json={"profile": "default"})
         self.assertEqual(res.status_code, 200)
         self.assertTrue(res.json()["ok"])
+        self.assertEqual(res.json()["auth_url"], started["auth_url"])
 
-        with patch.object(acp, "run_login", side_effect=acp.AntigravityError("A login is already running for profile 'default'.")):
+        with patch.object(acp, "start_login", side_effect=acp.AntigravityError("A login is already running for profile 'default'.")):
             res = self.client.post("/api/antigravity/login", json={"profile": "default"})
         self.assertEqual(res.status_code, 409)
 
+    def test_login_complete_route(self):
+        with patch.object(acp, "complete_login", return_value={"ok": True, "profile": "default", "message": "ok"}) as complete:
+            res = self.client.post("/api/antigravity/login/complete", json={"profile": "default", "code": "code-123"})
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.json()["ok"])
+        complete.assert_called_once_with("default", "code-123")
+
+        with patch.object(acp, "complete_login", side_effect=ValueError("code required")):
+            res = self.client.post("/api/antigravity/login/complete", json={"profile": "default", "code": ""})
+        self.assertEqual(res.status_code, 400)
+
+        with patch.object(acp, "complete_login", side_effect=acp.AntigravityError("No login is in progress for profile 'default'.")):
+            res = self.client.post("/api/antigravity/login/complete", json={"profile": "default", "code": "x"})
+        self.assertEqual(res.status_code, 409)
+
     def test_login_route_maps_generic_error_to_500(self):
-        with patch.object(acp, "run_login", side_effect=acp.AntigravityError("no binary")):
+        with patch.object(acp, "start_login", side_effect=acp.AntigravityError("no binary")):
             res = self.client.post("/api/antigravity/login", json={"profile": "default"})
         self.assertEqual(res.status_code, 500)
         self.assertIn("no binary", res.json()["detail"])
@@ -455,6 +604,8 @@ class TestSettingsAndPreflight(unittest.TestCase):
         self.addCleanup(base_dir.stop)
         environ = patch.dict(os.environ, {
             "ANTIGRAVITY_DATA_DIR": os.path.join(tmp.name, "ag"),
+            "ANTIGRAVITY_PROFILE": "default",
+            "ANTIGRAVITY_TIMEOUT_S": "120",
         })
         environ.start()
         self.addCleanup(environ.stop)
@@ -538,10 +689,86 @@ class TestLlmHooks(unittest.TestCase):
     def test_call_llm_routes_antigravity_provider(self):
         with patch.object(llm, "llm_provider", return_value="antigravity"), patch(
             "luna.clipper.antigravity_acp.complete", return_value='{"clips": []}'
-        ) as complete:
+        ) as complete, patch.dict(
+            os.environ, {"ANTIGRAVITY_MODEL": "", "ANTIGRAVITY_TIMEOUT_S": ""}
+        ):
             self.assertEqual(llm.call_llm("prompt"), '{"clips": []}')
         complete.assert_called_once()
         self.assertEqual(complete.call_args[0][0], "prompt")
+        self.assertIsNone(complete.call_args.kwargs.get("model"))
+        self.assertEqual(complete.call_args.kwargs.get("timeout_s"), 120)
+
+    def test_call_llm_forwards_antigravity_model_and_scaled_timeout(self):
+        large_prompt = "x" * 75_000
+        with patch.object(llm, "llm_provider", return_value="antigravity"), patch(
+            "luna.clipper.antigravity_acp.complete", return_value='{"clips": []}'
+        ) as complete, patch.dict(
+            os.environ, {"ANTIGRAVITY_MODEL": "gemini-helium-high", "ANTIGRAVITY_TIMEOUT_S": "120"}
+        ):
+            self.assertEqual(llm.call_llm(large_prompt), '{"clips": []}')
+        complete.assert_called_once()
+        self.assertEqual(complete.call_args.kwargs.get("model"), "gemini-helium-high")
+        self.assertEqual(complete.call_args.kwargs.get("timeout_s"), 300)
+
+        with patch.object(llm, "llm_provider", return_value="antigravity"), patch(
+            "luna.clipper.antigravity_acp.complete", return_value='{"clips": []}'
+        ) as complete, patch.dict(
+            os.environ, {"ANTIGRAVITY_MODEL": "gemini-helium-high", "ANTIGRAVITY_TIMEOUT_S": "420"}
+        ):
+            self.assertEqual(llm.call_llm(large_prompt), '{"clips": []}')
+        self.assertEqual(complete.call_args.kwargs.get("timeout_s"), 420)
+
+    def test_call_llm_records_antigravity_usage_meta(self):
+        def _fake_complete(_prompt, **kwargs):
+            kwargs["usage_out"].update({
+                "input_tokens": 500,
+                "output_tokens": 120,
+                "thoughts_tokens": 40,
+                "total_tokens": 620,
+                "model_used": "gemini-helium-high",
+                "finish_reason": "end_turn",
+            })
+            return '{"clips": []}'
+
+        llm.reset_last_llm_meta()
+        with patch.object(llm, "llm_provider", return_value="antigravity"), patch(
+            "luna.clipper.antigravity_acp.complete", side_effect=_fake_complete
+        ), patch.dict(os.environ, {"ANTIGRAVITY_MODEL": "gemini-helium-high", "ANTIGRAVITY_TIMEOUT_S": "120"}):
+            self.assertEqual(llm.call_llm("prompt"), '{"clips": []}')
+        meta = llm.get_last_llm_meta()
+        self.assertEqual(meta["input_tokens"], 500)
+        self.assertEqual(meta["output_tokens"], 120)
+        self.assertEqual(meta["thoughts_tokens"], 40)
+        self.assertEqual(meta["total_tokens"], 620)
+        self.assertEqual(meta["model_used"], "gemini-helium-high")
+
+    def test_get_highlights_aggregates_token_usage(self):
+        segments = [{"start": 0.0, "end": 25.0, "text": "hello world"}]
+
+        def _fake_llm(_prompt):
+            return '{"clips": [{"first": 0, "last": 0, "score": 90, "title": "Hook", "standalone": true, "story_complete": true}]}'
+
+        _fake_llm.get_last_call_meta = lambda: {
+            "input_tokens": 1000,
+            "output_tokens": 200,
+            "thoughts_tokens": 50,
+            "total_tokens": 1200,
+            "model_used": "gemini-helium-high",
+        }
+        res = highlights.get_highlights(
+            {"segments": segments, "duration": 25.0},
+            num_clips=1,
+            llm_fn=_fake_llm,
+            polish_boundaries=False,
+        )
+        tu = res.get("token_usage")
+        self.assertIsNotNone(tu)
+        self.assertEqual(tu["calls"], 1)
+        self.assertEqual(tu["input_tokens"], 1000)
+        self.assertEqual(tu["output_tokens"], 200)
+        self.assertEqual(tu["thoughts_tokens"], 50)
+        self.assertEqual(tu["total_tokens"], 1200)
+        self.assertEqual(tu["model_used"], "gemini-helium-high")
 
     def test_highlights_credentials_check_uses_binary_not_api_key(self):
         with patch.object(highlights, "llm_provider", return_value="antigravity"), patch(

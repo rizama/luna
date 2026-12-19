@@ -28,7 +28,7 @@ from .config import (
     local_output_dir,
     normalize_clip_language,
 )
-from .llm import GeminiFallbackExhaustedError, call_llm, get_last_llm_meta
+from .llm import GeminiFallbackExhaustedError, call_llm, get_last_llm_meta, reset_last_llm_meta
 from .local_scorer import (
     _collect_reaction_events,
     _extract_focus_terms,
@@ -1616,6 +1616,44 @@ def get_highlights(
             return get_last_llm_meta()
         return {}
 
+    def _reset_resolved_meta() -> None:
+        if resolved_llm_fn is call_llm:
+            reset_last_llm_meta()
+
+    usage_totals: Dict = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "thoughts_tokens": 0,
+        "cached_read_tokens": 0,
+        "cached_write_tokens": 0,
+        "total_tokens": 0,
+        "calls": 0,
+        "model_used": "",
+    }
+    _usage_keys = (
+        "input_tokens",
+        "output_tokens",
+        "thoughts_tokens",
+        "cached_read_tokens",
+        "cached_write_tokens",
+        "total_tokens",
+    )
+
+    def _record_usage(meta: Optional[Dict]) -> None:
+        if not isinstance(meta, dict):
+            return
+        saw_tokens = False
+        for k in _usage_keys:
+            val = meta.get(k)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                usage_totals[k] += int(val)
+                saw_tokens = True
+        if saw_tokens:
+            usage_totals["calls"] += 1
+        model_val = str(meta.get("model_used") or "").strip()
+        if model_val:
+            usage_totals["model_used"] = model_val
+
     def _run_stage1_window(win_idx: int, window: range):
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("CANCELLED_BY_USER")
@@ -1787,6 +1825,7 @@ def get_highlights(
         found.extend(hits)
         stage1_raw_trace.extend(raw_t)
         _record_ok_win(wi, w_obj, raw_t, cmeta)
+        _record_usage(cmeta)
 
     windows_total = len(windows)
     windows_failed = len(remaining_failed)
@@ -1844,7 +1883,9 @@ def get_highlights(
                 ),
             )
             try:
+                _reset_resolved_meta()
                 extra_clips = call_highlight_api(topup_prompt, llm_fn=resolved_llm_fn, cancel_event=cancel_event)
+                _record_usage(_get_resolved_meta())
             except RuntimeError as e:
                 if str(e) == "CANCELLED_BY_USER":
                     raise
@@ -1887,6 +1928,7 @@ def get_highlights(
         or (clean_focus and len(highlights) >= 2)
         or (polish_boundaries and len(highlights) >= 2 and any(h.get("_from_signal_anchor") for h in highlights))
     ):
+        _reset_resolved_meta()
         highlights = _global_rank_candidates(
             highlights,
             num_clips=num_clips,
@@ -1900,10 +1942,12 @@ def get_highlights(
             audio_surge_segs=audio_surge_segs or None,
             trace_out=trace,
         )
+        _record_usage(_get_resolved_meta())
 
     # Post-Stage-2 Focused Rescue Pass: if Stage 2 / focus filtering left too few clips (e.g. Gemini-A2 1 clip),
     # scan unused focused excerpts across the whole transcript so the user gets full non-overlapping clips.
     if polish_boundaries and 0 < len(highlights) < target and _has_unused_span(highlights, duration, min_span_s=eff_min_s):
+        _reset_resolved_meta()
         highlights = _rescue_missing_highlights(
             segments,
             highlights,
@@ -1919,9 +1963,11 @@ def get_highlights(
             soft_max_s=eff_soft_max_s,
             cancel_event=cancel_event,
         )
+        _record_usage(_get_resolved_meta())
 
     # Stage 3 Dedicated Boundary Polish: 1 compact finishing pass inspecting 6 segs before + 10 segs after each clip
     if polish_boundaries and highlights:
+        _reset_resolved_meta()
         highlights = _polish_clip_boundaries(
             highlights,
             segments,
@@ -1932,10 +1978,14 @@ def get_highlights(
             llm_fn=resolved_llm_fn,
             cancel_event=cancel_event,
         )
+        _record_usage(_get_resolved_meta())
 
     clean_highlights = _strip_internal_fields(highlights)
     if trace is not None:
         trace["final"] = _trace_entries(clean_highlights)
+    if usage_totals["total_tokens"] == 0 and (usage_totals["input_tokens"] or usage_totals["output_tokens"]):
+        usage_totals["total_tokens"] = usage_totals["input_tokens"] + usage_totals["output_tokens"]
+    token_usage = usage_totals if usage_totals["calls"] > 0 else None
     print(
         f"[highlights] {len(clean_highlights)} clips from {len(windows)} window(s), "
         f"type={content_type}, target={eff_min_s:.0f}-{eff_max_s:.0f}s, {duration:.0f}s",
@@ -1947,4 +1997,5 @@ def get_highlights(
         "windows_total": windows_total,
         "windows_failed": windows_failed,
         "coverage_pct": coverage_pct,
+        "token_usage": token_usage,
     }
