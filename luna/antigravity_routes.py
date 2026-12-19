@@ -16,6 +16,11 @@ class LoginRequest(BaseModel):
     profile: str = "default"
 
 
+class LoginCompleteRequest(BaseModel):
+    profile: str = "default"
+    code: str = ""
+
+
 class TestRequest(BaseModel):
     profile: str = "default"
     model: str = ""
@@ -44,11 +49,38 @@ async def api_antigravity_status(profile: str = ""):
 async def api_antigravity_login(req: LoginRequest):
     profile = _profile_or_400(req.profile)
     try:
-        return await asyncio.to_thread(acp.run_login, profile)
+        return await asyncio.to_thread(acp.start_login, profile)
     except acp.AntigravityError as exc:
         detail = str(exc)
         status = 409 if "already running" in detail else 500
         raise HTTPException(status_code=status, detail=detail)
+
+
+@router.post("/api/antigravity/login/complete")
+async def api_antigravity_login_complete(req: LoginCompleteRequest):
+    profile = _profile_or_400(req.profile)
+    try:
+        return await asyncio.to_thread(acp.complete_login, profile, req.code)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except acp.AntigravityError as exc:
+        detail = str(exc)
+        if "No login is in progress" in detail:
+            status = 409
+        elif "timed out" in detail:
+            status = 504
+        else:
+            status = 500
+        raise HTTPException(status_code=status, detail=detail)
+
+
+@router.get("/api/antigravity/models")
+async def api_antigravity_models(profile: str = ""):
+    resolved = _profile_or_400(profile or acp.antigravity_profile())
+    try:
+        return await asyncio.to_thread(acp.list_models, resolved)
+    except acp.AntigravityError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @router.post("/api/antigravity/test")

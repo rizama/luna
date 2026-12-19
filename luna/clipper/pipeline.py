@@ -495,4 +495,5 @@ def generate_shorts(
         "hook_5s": False,
         "burn_captions": bool(burn_captions),
         "heatmap": heatmap,
+        "token_usage": highlights_result.get("token_usage"),
     }

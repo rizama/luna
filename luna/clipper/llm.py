@@ -77,6 +77,11 @@ def get_last_llm_meta() -> Dict:
     return dict(getattr(_LLM_META_TLS, "last_meta", None) or {})
 
 
+def reset_last_llm_meta() -> None:
+    """Clear this thread's last LLM call metadata so skipped stages cannot double-count."""
+    _LLM_META_TLS.last_meta = {}
+
+
 def _interruptible_sleep(seconds: float, cancel_event: Optional[threading.Event] = None) -> None:
     if seconds <= 0.0:
         return
@@ -504,8 +509,10 @@ def call_gemini_llm(prompt: str, cancel_event: Optional[threading.Event] = None)
     _LLM_META_TLS.last_meta = {
         "model_used": model_used,
         "finish_reason": finish_reason,
+        "input_tokens": getattr(usage, "prompt_token_count", None) if usage is not None else None,
         "output_tokens": getattr(usage, "candidates_token_count", None) if usage is not None else None,
         "thoughts_tokens": getattr(usage, "thoughts_token_count", None) if usage is not None else None,
+        "total_tokens": getattr(usage, "total_token_count", None) if usage is not None else None,
     }
     return response.text or ""
 
@@ -518,5 +525,18 @@ def call_llm(prompt: str, cancel_event: Optional[threading.Event] = None) -> str
         return call_gemini_llm(prompt, cancel_event=cancel_event)
     if provider == "antigravity":
         from .antigravity_acp import complete
-        return complete(prompt, cancel_event=cancel_event)
+        from .config import antigravity_model, antigravity_timeout_s
+        _LLM_META_TLS.last_meta = {}
+        usage_out: Dict = {}
+        eff_timeout = max(antigravity_timeout_s(), gemini_timeout_ms_for_prompt(prompt) // 1000)
+        text = complete(
+            prompt,
+            cancel_event=cancel_event,
+            model=antigravity_model() or None,
+            timeout_s=eff_timeout,
+            usage_out=usage_out,
+        )
+        if usage_out:
+            _LLM_META_TLS.last_meta = usage_out
+        return text
     raise RuntimeError(f"Unknown LLM_PROVIDER={provider!r}. Use 'openai', 'gemini', or 'antigravity'.")

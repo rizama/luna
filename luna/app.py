@@ -2671,6 +2671,8 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["requested_clips"] = result.get("requested_clips")
                 if result.get("generated_clips") is not None:
                     jobs[job_id]["generated_clips"] = result.get("generated_clips")
+                if result.get("token_usage"):
+                    jobs[job_id]["token_usage"] = result.get("token_usage")
                 count_note = str(result.get("clip_count_note") or "").strip()
                 if count_note:
                     jobs[job_id]["warning"] = count_note

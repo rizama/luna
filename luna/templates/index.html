@@ -714,6 +714,7 @@
             </h2>
             <p class="font-sans text-xs text-zinc-400 mt-1" id="resultsCountNotice">Media is ready to watch and download.
             </p>
+            <p class="hidden font-mono text-[11px] text-zinc-400 mt-1" id="resultsTokenUsage"></p>
           </div>
 
           <div class="relative shrink-0 h-[36px] self-start sm:w-[36px] sm:self-center">
@@ -2181,13 +2182,22 @@
                     <div class="luna-setting-label-row">
                       <label class="luna-setting-label" for="inputAntigravityModel">Model (opsional)</label>
                     </div>
-                    <p class="luna-setting-row-sub">Kosongkan untuk memakai model bawaan Antigravity.</p>
+                    <p class="luna-setting-row-sub">Pilih dari daftar model ACP atau ketik manual. Kosongkan untuk model bawaan Antigravity.</p>
                   </div>
                   <div class="luna-setting-row-control">
+                    <div class="flex items-center gap-2 mb-2">
+                      <select id="selectAntigravityModel" aria-label="Daftar model Antigravity"
+                        onchange="onAntigravityModelSelectChange(this.value)"
+                        class="t-input flex-1 min-w-0 px-3 text-xs font-mono text-white bg-[#171717] outline-none">
+                        <option value="">Bawaan Antigravity</option>
+                      </select>
+                      <button type="button" id="btnAntigravityLoadModels" onclick="loadAntigravityModels()"
+                        class="pill-btn pill-btn-charcoal text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0">Muat</button>
+                    </div>
                     <div class="t-input-wrap">
                       <div class="t-input">
                         <input type="text" id="inputAntigravityModel" value="" autocomplete="off" spellcheck="false"
-                          placeholder="Bawaan Antigravity"
+                          placeholder="Bawaan Antigravity (atau ketik ID model)"
                           class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 outline-none" />
                       </div>
                     </div>
@@ -2200,7 +2210,25 @@
                   class="pill-btn pill-btn-primary text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed gap-1.5">Login dengan Google</button>
                 <button type="button" id="btnAntigravityTest" onclick="testAntigravityConnection()"
                   class="pill-btn pill-btn-charcoal text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed gap-1.5">Tes Koneksi</button>
+                <button type="button" id="btnAntigravitySave" onclick="saveAntigravitySettings()"
+                  class="pill-btn pill-btn-charcoal text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed gap-1.5">Simpan</button>
                 <span id="antigravityActionStatus" class="luna-setting-status-line w-full font-mono text-zinc-400" role="status" aria-live="polite"></span>
+              </div>
+
+              <div id="antigravityLoginCodeRow" class="hidden mt-3 pt-3 border-t border-white/[0.06]">
+                <p class="text-[11px] text-zinc-400">Selesaikan login di tab Google yang terbuka, lalu salin seluruh URL halaman terakhir (atau kode otorisasi) dan tempel di sini.</p>
+                <div class="mt-2 flex items-start gap-2">
+                  <div class="t-input-wrap flex-1 min-w-0">
+                    <div class="t-input">
+                      <input type="text" id="inputAntigravityAuthCode" value="" autocomplete="off" spellcheck="false"
+                        placeholder="Tempel URL callback atau authorization code" aria-label="Authorization code Antigravity"
+                        onkeydown="if (event.key === 'Enter') { event.preventDefault(); completeAntigravityLogin(); }"
+                        class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 outline-none" />
+                    </div>
+                  </div>
+                  <button type="button" id="btnAntigravityCompleteLogin" onclick="completeAntigravityLogin()"
+                    class="pill-btn pill-btn-primary text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0 mt-1">Selesaikan Login</button>
+                </div>
               </div>
             </div>
 
