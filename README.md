@@ -15,14 +15,14 @@
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white)](.python-version)
 [![FastAPI](https://img.shields.io/badge/FastAPI-local-009688?style=flat-square&logo=fastapi&logoColor=white)](requirements.txt)
-[![FFmpeg](https://img.shields.io/badge/FFmpeg-auto--setup-007808?style=flat-square&logo=ffmpeg&logoColor=white)](#requirements)
+[![FFmpeg](https://img.shields.io/badge/FFmpeg-auto--setup-007808?style=flat-square&logo=ffmpeg&logoColor=white)](#manual-install)
 [![AGPL-3.0 license](https://img.shields.io/badge/license-AGPL--3.0-f4c430?style=flat-square)](LICENSE)
 
 </div>
 
 ---
 
-**Luna** is a local web app for downloading video and audio from YouTube, Instagram, and TikTok, organizing files in Workspace, and turning long videos into short clips with AI. Downloads need no API keys and run straight on your machine. For AI Short Clips, Luna works completely offline using YouTube captions and local scoring (`Local (No API Key)` + `Auto (YouTube Captions First)`), or connects to cloud models (Gemini, OpenAI-compatible chat models, Groq Whisper, ElevenLabs Scribe) and renders vertical or widescreen clips locally with FFmpeg.
+**Luna** is a local web app for downloading video and audio from YouTube, Instagram, and TikTok, organizing files in Workspace, and turning long videos into short clips with AI. Downloads need no API keys and run straight on your machine. For AI Short Clips, Luna runs locally without AI API keys using YouTube captions and local highlight scoring (`Local (No API Key)` + `Auto (YouTube Captions First)`), or connects to cloud models (Gemini, OpenAI-compatible chat models, Groq Whisper, ElevenLabs Scribe) and renders vertical or widescreen clips locally with FFmpeg. An internet connection is still required to fetch videos, metadata, and YouTube captions; local scoring and FFmpeg rendering run on your machine.
 
 <p align="center">
   <img src="luna/assets/screenshots/luna-home.png" alt="Luna home screen with YouTube Full HD Video downloader controls" width="100%" />
@@ -157,7 +157,7 @@ You can also update from a terminal by re-running the install command above, or 
 | Feature | API keys | What it does |
 | --- | --- | --- |
 | Video & MP3 download | None | Downloads video or 320 kbps MP3 from YouTube, TikTok, and Instagram |
-| AI Short Clips | Optional (Zero-API offline default, or Gemini / OpenAI-compatible + Groq / ElevenLabs) | Picks viral moments and renders `9:16`, `1:1`, `3:4`, or `16:9` clips (`3-15` clips, Auto or Custom duration) with Face Track, Dual Split, Gaming Split, and Screencast Blur |
+| AI Short Clips | Optional (`Local (No API Key)` default, or Gemini / OpenAI-compatible + Groq / ElevenLabs) | Picks viral moments and renders `9:16`, `1:1`, `3:4`, or `16:9` clips (`3-15` clips, Auto or Custom duration) with Face Track, Dual Split, Gaming Split, Screencast Blur, Free & Fast Mode, local low-bitrate audio scoring (`<= 2h`), and MP4 video-stream verification |
 | Full Video Studio | None | Non-destructive NLE for downloaded videos: multi-block timeline cuts, Auto Cut Silence, 2D Speed Curve, aspect ratio reframing, 6 Looks + Adjust, Smart Audio, multi-layer audio, and GPU-accelerated export |
 | AI Clipper Studio | None | Edits AI-generated clips locally with 6 subtitle styles (Selene, Amber Karaoke, Crisp Clean, Pill Box, Condensed Impact, Word Focus), subtitle translation, Check Frame preview, background music slice picker, Multi-Ratio batch export, and non-destructive MP4 export |
 | Manual Video Trimmer | None | Cuts exact timestamp ranges (`1-20` segments) without AI |
@@ -166,7 +166,7 @@ You can also update from a terminal by re-running the install command above, or 
 | Local Whisper transcription | None for transcription | Install `requirements-whisper.txt` and set `LOCAL_TRANSCRIBE_PROVIDER=whisper` |
 | Cookies for restricted videos | None | Optional upload in Settings for age- or login-gated sources (`cookies.txt`) |
 
-API keys are optional even for AI Short Clips thanks to Zero-API offline scoring and YouTube caption extraction. Add cloud keys in **Settings > AI Providers** only when you want LLM ranking or cloud transcription (`OpenAI-compatible` auto-loads available chat models from any base URL); only the audio or transcript needed for clipping is sent to your chosen provider, and you should never commit `.env` or `cookies.txt`.
+API keys are optional even for AI Short Clips thanks to local highlight scoring (no AI API keys required) and YouTube caption extraction. Add cloud keys in **Settings > AI Providers** only when you want LLM ranking or cloud transcription (`OpenAI-compatible` auto-loads available chat models from any base URL; Gemini includes adaptive 40k-100k windows, free-tier RPM pacing, and 30-day Stage 1 disk resume caching for long VODs); only the audio or transcript needed for clipping is sent to your chosen provider, and you should never commit `.env` or `cookies.txt`.
 
 ## AI agents (MCP)
 
@@ -182,14 +182,17 @@ See [MCP.md](MCP.md) for the tools, running Luna on another machine, and a simul
 
 ```text
 luna/            web app: API, storage, Workspace, templates, assets
-luna/clipper/    clip pipeline, under its own MIT license
+luna/clipper/    clip pipeline, under its own MIT license (original modules AGPL-3.0)
+eval/            clipper recall and manual grading evaluation tools
 tests/           unittest suite
+tests_browser/   Playwright end-to-end browser tests
 ```
 
 Python code reloads on save with `python -m luna`, and `luna/templates/*.html` is read on every request. Set `MEDIA_STORAGE_DIR=media-vault` in `.env` to keep test downloads separate from your real library. `.python-version` pins CI to Python `3.12`.
 
 ```bash
 pip install -r requirements-dev.txt
+ruff check luna tests tests_browser
 python -m unittest discover -v
 ```
 
@@ -207,7 +210,7 @@ Without Docker, launch with `.\start.bat`, `./start.sh`, or `npm start`. With Do
 No. Video downloads, 320 kbps MP3 extraction, and Manual Video Trimmer work with zero API keys.
 
 **Which AI providers are supported?**
-Fresh setups support Zero-API offline clipping out of the box (`Local (No API Key)` for scoring + `Auto (YouTube Captions First)` for captions). When cloud keys are configured, Luna supports Gemini (`3.8/3.7/3.6/3.5`) or any OpenAI-compatible endpoint (auto-loading `/models` dynamically), and transcription via Groq Whisper, ElevenLabs Scribe, Gemini, or local Faster-Whisper. All provider, theme, and navigation layout preferences persist in `.env`.
+Fresh setups support zero-API local clipping out of the box (no cloud AI keys required: `Local (No API Key)` for scoring + `Auto (YouTube Captions First)` for captions). When cloud keys are configured, Luna supports Gemini (`3.8/3.7/3.6/3.5`) or any OpenAI-compatible endpoint (auto-loading `/models` dynamically), and transcription via Groq Whisper, ElevenLabs Scribe, Gemini, or local Faster-Whisper. All provider, theme, and navigation layout preferences persist in `.env`.
 
 **Where are my files stored?**
 Temporary downloads go to `output/`. Workspace uses `MEDIA_STORAGE_DIR` when set, defaulting to `D:\Luna-Media` on Windows and `output/` on macOS and Linux.

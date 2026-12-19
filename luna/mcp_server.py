@@ -13,8 +13,10 @@ Python that has the `mcp` package, on the same machine as Luna or another one.
 """
 
 import asyncio
+import http.client
 import json
 import os
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -156,10 +158,15 @@ async def job_status(job_id: str) -> Dict[str, Any]:
 
 def _download(url: str, dest: str) -> None:
     try:
-        with urllib.request.urlopen(url, timeout=300) as res, open(dest, "wb") as f:
-            while chunk := res.read(1 << 20):
-                f.write(chunk)
-    except urllib.error.URLError as e:
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(dest))) as folder:
+            partial = os.path.join(folder, "clip.part")
+            with urllib.request.urlopen(url, timeout=300) as res, open(partial, "wb") as f:
+                while chunk := res.read(1 << 20):
+                    f.write(chunk)
+                if res.length:
+                    raise http.client.IncompleteRead(b"", res.length)
+            os.replace(partial, dest)
+    except (OSError, http.client.HTTPException) as e:
         raise ToolError(f"Could not download {os.path.basename(dest)}: {getattr(e, 'reason', e)}") from None
 
 

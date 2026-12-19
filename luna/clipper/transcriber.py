@@ -1154,21 +1154,29 @@ def _try_fetch_native_youtube_subtitles(
                 except Exception as dl_exc:
                     print(f"[transcribe/yt-dlp-subs] attempt {sub_attempt + 1} notice: {dl_exc}", flush=True)
 
-                def _lang_rank(p: Path) -> int:
+                def _lang_rank(p: Path) -> Tuple[int, str]:
                     low = p.name.lower()
-                    if language and (f".{language.lower()}." in low or f".{_normalize_lang_base(language)}-orig." in low):
-                        return 0
+                    if language and (
+                        f".{language.lower()}." in low
+                        or f".{_normalize_lang_base(language)}-orig." in low
+                        or f".{language.lower()}-orig." in low
+                    ):
+                        return (0, low)
                     if detected_orig_lang:
                         base_det = _normalize_lang_base(detected_orig_lang)
-                        if f".{base_det}-orig." in low:
-                            return 1
+                        if f".{base_det}-orig." in low or f".{detected_orig_lang.lower()}-orig." in low:
+                            return (1, low)
                         if f".{detected_orig_lang.lower()}." in low or f".{base_det}." in low:
-                            return 2
+                            return (2, low)
+                    if ".en-orig." in low or re.search(r"\.en-[a-z]{2}-orig\.", low):
+                        return (3, low)
+                    if ".id-orig." in low or re.search(r"\.id-[a-z]{2}-orig\.", low):
+                        return (4, low)
                     if "-orig." in low:
-                        return 3
+                        return (5, low)
                     if ".en." in low or ".id." in low:
-                        return 4
-                    return 5
+                        return (6, low)
+                    return (7, low)
 
                 json3_matches = sorted(out_dir.glob(f"{out_stem}*.json3"), key=_lang_rank)
                 for sub_file in json3_matches:

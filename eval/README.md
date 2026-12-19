@@ -1,6 +1,31 @@
 # Clip quality evaluation
 
-A fixed set of videos, graded by a person, so a prompt or model change can be compared with the last one instead of judged on one video.
+Luna includes two evaluation workflows under `python -m luna.eval_clips`: an automated recall benchmark against curated viral-moment timestamps, and a manual human grading harness.
+
+## 1. Automated recall benchmark (`v3.2.0+`)
+
+Measure how well Local mode (`zero_api=True`) and Gemini mode find curated ground-truth moments without downloading full videos or rendering MP4s:
+
+- **`eval/recall.json`:** 4 curated benchmark videos (41 moments across education, comedy podcast, and gaming).
+- **`eval/recall_long.json`:** Multi-hour gaming VOD benchmark (14 sampled moments).
+- **`eval/baselines/`:** Recorded baseline and comparison reports (`v3.1.2.md`, `v3.1.2.json`, `fix_recall_final.md`).
+
+Run recall locally or against Gemini:
+
+```bash
+python -m luna.eval_clips recall --truth eval/recall.json --mode local
+python -m luna.eval_clips recall --truth eval/recall.json --mode gemini --pin-model --llm-cache record
+```
+
+Key flags:
+
+- `--mode local|gemini` picks Local scoring or LLM highlighting.
+- `--llm-cache record|replay|off` caches Gemini responses under `eval/cache/` (gitignored) to avoid burning daily quota on repeated runs.
+- `--only <video_id ...>` filters specific videos for fast iteration, and `--out <dir>` writes custom reports instead of the default `eval/runs/` output (`eval/cache/` and `eval/runs/` are ignored by git).
+
+## 2. Manual human grading (`run` / `report`)
+
+A fixed set of videos, rendered and graded by a person, so prompt or model changes can be compared end to end instead of judged on a single clip.
 
 1. Copy `videos.example.json` to `videos.json` and list 10 to 20 videos: podcast, tutorial, vlog, news and non-English speech, with and without YouTube subtitles.
 2. Run them with the provider and model you want to measure:
@@ -9,7 +34,7 @@ A fixed set of videos, graded by a person, so a prompt or model change can be co
    python -m luna.eval_clips run --videos eval/videos.json --out eval/runs/2026-11-gpt-4o-mini
    ```
 
-   This calls the real providers and downloads every video, so it costs API quota. `runs/` is ignored by git because it holds the clips.
+   This calls the configured providers and downloads every video, so it costs API quota. `runs/` is ignored by git because it holds the clips.
 3. Watch each clip and fill `grades.csv` with `y` or `n`:
 
    | Column | Question |

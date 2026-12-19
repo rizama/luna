@@ -13,10 +13,13 @@ Thanks for taking a look. Bug reports, fixes, and small focused features are all
 ```bash
 python -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt     # Windows: .venv\Scripts\pip
+ruff check luna tests tests_browser
 python -m unittest discover -v
 ```
 
-The suite must pass before a pull request is reviewed. It has no network tests; anything that needs yt-dlp, ffmpeg, or a provider must be faked or skipped, not called live.
+CI runs both `ruff check` and `unittest`. The suite must pass before a pull request is reviewed; it has no network tests, so anything that needs yt-dlp, ffmpeg, or a provider must be faked or skipped, not called live.
+
+If a pull request changes clip selection, scoring, or boundary logic (`luna/clipper/highlights.py`, `local_scorer.py`, or `text_boundaries.py`), also run `python -m luna.eval_clips recall --truth eval/recall.json --mode local` and include the before/after summary in your PR description.
 
 Style follows the surrounding file: type hints where they already exist, no new dependencies without a reason in the pull request, and comments that explain why rather than what.
 

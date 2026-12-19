@@ -1,8 +1,12 @@
 import io
 import json
+import tempfile
 import unittest
 import urllib.error
+from pathlib import Path
 from unittest.mock import patch
+
+from luna.clipper import downloader, pipeline
 
 from luna.clipper.downloader import (
     _extract_subtitle_tracks,
@@ -173,6 +177,109 @@ class Masalah5TranscriptLangTests(unittest.TestCase):
         self.assertTrue(all("id-translated" not in u for u in seen_urls))
         self.assertTrue(any(u.endswith("en-orig.vtt") for u in seen_urls))
         self.assertIn("github repos", res["segments"][0]["text"].lower())
+
+    def test_fast_mode_warm_sidecar_cache_restores_last_download_info_for_subtitles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_sec = Path(tmp) / "sec.mp4"
+            fake_out = Path(tmp) / "short_01.mp4"
+            fake_sec.write_bytes(b"sec")
+            fake_out.write_bytes(b"out")
+
+            cached_meta = {
+                "id": "jszn8rFtxm4",
+                "duration": 4542.0,
+                "language": "en-US",
+                "subtitle_tracks": {"auto": {}},
+            }
+            seen_last_info = {}
+
+            def fake_fetch_native(url, out_dir=None, language=None, on_status=None):
+                seen_last_info.update(downloader.get_last_download_info())
+                return {
+                    "language": "en",
+                    "duration": 4542.0,
+                    "segments": [{"start": 100.0, "end": 130.0, "text": "English transcript segment"}],
+                    "words": [],
+                }
+
+            with (
+                patch.object(pipeline, "_extract_youtube_video_id", return_value="jszn8rFtxm4"),
+                patch.object(pipeline, "_resolve_local_path", return_value=None),
+                patch.object(pipeline, "_load_download_info_sidecar", return_value=cached_meta),
+                patch.object(pipeline, "probe_youtube_metadata", side_effect=AssertionError("Should reuse cached sidecar")),
+                patch.object(pipeline, "fetch_native_transcript_only", side_effect=fake_fetch_native),
+                patch.object(pipeline, "should_fetch_audio", return_value=False),
+                patch.object(
+                    pipeline,
+                    "get_highlights",
+                    return_value={"highlights": [{"start_time": 100.0, "end_time": 130.0, "score": 90, "title": "English Clip"}]},
+                ),
+                patch.object(
+                    pipeline,
+                    "download_clip_sections",
+                    return_value=[{"path": str(fake_sec), "start": 94.0, "end": 136.0}],
+                ),
+                patch.object(
+                    pipeline,
+                    "crop_highlights_local",
+                    return_value=[{"start_time": 100.0, "end_time": 130.0, "score": 90, "title": "English Clip", "clip_url": str(fake_out)}],
+                ),
+            ):
+                pipeline.generate_shorts(
+                    "https://www.youtube.com/watch?v=jszn8rFtxm4",
+                    num_clips=1,
+                    fast_mode=True,
+                    zero_api=True,
+                    out_dir=tmp,
+                )
+
+            self.assertEqual(seen_last_info.get("language"), "en-US")
+
+    def test_ytdlp_fallback_breaks_orig_ties_deterministically_preferring_en_orig(self):
+        reset_last_download_info()
+        with tempfile.TemporaryDirectory() as tmp:
+            media_path = Path(tmp) / "source_jszn8rFtxm4.mp4"
+            es_sub = Path(tmp) / "source_jszn8rFtxm4.es-US-orig.json3"
+            en_sub = Path(tmp) / "source_jszn8rFtxm4.en-orig.json3"
+
+            class FakeYDL:
+                def __init__(self, _opts):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def download(self, _urls):
+                    es_sub.write_bytes(_sample_json3("Hola mundo en espanol"))
+                    en_sub.write_bytes(_sample_json3("Hello world in English"))
+
+            class FakeYtDlp:
+                YoutubeDL = FakeYDL
+
+            orig_glob = Path.glob
+
+            def ordered_glob(self_path, pattern):
+                if self_path == Path(tmp) and pattern.endswith("*.json3"):
+                    return iter([es_sub, en_sub])
+                return orig_glob(self_path, pattern)
+
+            with (
+                patch("youtube_transcript_api.YouTubeTranscriptApi.list", side_effect=RuntimeError("no api")),
+                patch("luna.clipper.downloader._import_ytdlp", return_value=FakeYtDlp),
+                patch.object(Path, "glob", ordered_glob),
+                patch("time.sleep"),
+            ):
+                res = _try_fetch_native_youtube_subtitles(
+                    "https://www.youtube.com/watch?v=jszn8rFtxm4",
+                    str(media_path),
+                    language=None,
+                )
+
+            self.assertIsNotNone(res)
+            self.assertIn("english", res["segments"][0]["text"].lower())
 
 
 if __name__ == "__main__":

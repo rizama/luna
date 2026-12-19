@@ -19,10 +19,10 @@ Luna includes the following controls, covered by automated tests in [`tests/test
 
 Luna collects **zero telemetry, analytics, or crash reports** and does not phone home to any developer server. Outbound requests occur only for these purposes:
 
-1. **Media downloads:** Requests to the video platform URLs you paste (YouTube, Instagram, TikTok) via `yt-dlp` and `requests`, plus an optional fallback to `tikwm.com` only if `yt-dlp` fails to download a TikTok link.
+1. **Media downloads & captions:** Requests to the video platform URLs you paste (YouTube, Instagram, TikTok) via `yt-dlp`, `youtube-transcript-api`, and `requests`, plus an optional fallback to `tikwm.com` only if `yt-dlp` fails to download a TikTok link. Even in Local (No API Key) mode, an internet connection is required to fetch videos, metadata, and captions from these platforms.
 2. **Optional AI providers:** Requests to Gemini, Groq, ElevenLabs, or your configured OpenAI-compatible `base_url` **only** if you enter an API key and select a cloud provider. Free & Fast Mode and Zero-API clipping run without any cloud AI keys.
 3. **Optional update checks:** Calls to `api.github.com` / `github.com` for `miqdadbadjuber/luna` when checking or applying updates.
-4. **Installation dependencies:** The quick installers download `uv` from `astral.sh`, Python packages from PyPI, and a private FFmpeg binary via `static-ffmpeg` if FFmpeg is not already installed.
+4. **Installation dependencies:** The quick installers download `uv` from `astral.sh`, Python packages from PyPI, the Deno JS runtime (`deno`) required by `yt-dlp` for YouTube extraction, and a private FFmpeg binary via `static-ffmpeg` if FFmpeg is not already installed.
 5. **Browser UI assets:** The local web interface (`luna/templates/index.html`, `luna/templates/studio.html`) loads Tailwind CSS, Google Fonts, Lucide icons, and the Sutro video player style from public CDNs (`cdn.tailwindcss.com`, `fonts.googleapis.com`, `unpkg.com`, `cdn.jsdelivr.net`).
 
 ## API Keys and Cookies

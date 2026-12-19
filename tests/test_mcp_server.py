@@ -2,6 +2,8 @@ import asyncio
 import os
 import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from tests import mcp_simulation
 
@@ -44,6 +46,46 @@ class TestMcpServer(unittest.TestCase):
             with open(clip["local_path"], "rb") as f:
                 self.assertEqual(f.read(), b"fake mp4 bytes")
             self.assertEqual(os.path.dirname(clip["local_path"]), self.folder)
+
+
+class TestInterruptedDownload(unittest.TestCase):
+    def test_early_eof_with_remaining_content_preserves_destination(self):
+        from luna import mcp_server
+
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder) / "clip.mp4"
+            dest.write_bytes(b"complete")
+            response = MagicMock()
+            stream = response.__enter__.return_value
+            stream.read.side_effect = [b"partial", b""]
+            stream.length = 10
+            with patch("urllib.request.urlopen", return_value=response):
+                with self.assertRaises(mcp_server.ToolError):
+                    mcp_server._download("http://localhost/clip.mp4", str(dest))
+
+            self.assertEqual(dest.read_bytes(), b"complete")
+            self.assertEqual(list(Path(folder).iterdir()), [dest])
+
+    def test_read_timeout_preserves_destination_and_removes_temporary_file(self):
+        from luna import mcp_server
+
+        for existing in (False, True):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as folder:
+                dest = Path(folder) / "clip.mp4"
+                if existing:
+                    dest.write_bytes(b"complete")
+                response = MagicMock()
+                response.__enter__.return_value.read.side_effect = [
+                    b"partial",
+                    TimeoutError("timed out"),
+                ]
+                with patch("urllib.request.urlopen", return_value=response):
+                    with self.assertRaisesRegex(mcp_server.ToolError, "Could not download clip.mp4"):
+                        mcp_server._download("http://localhost/clip.mp4", str(dest))
+
+                self.assertEqual(list(Path(folder).iterdir()), [dest] if existing else [])
+                if existing:
+                    self.assertEqual(dest.read_bytes(), b"complete")
 
 
 class TestUnreachableLuna(unittest.TestCase):

@@ -3017,7 +3017,7 @@ function buildAiClipTaskSteps(usePartial, qualityBadge, analysisMode) {
         : (analysisMode === 'antigravity' ? 'Antigravity' : 'AI Scoring')));
   const analysisDetails = isLocal
     ? [
-        { label: 'Offline heatmap, reaction, hook & audio scoring', meta: 'No API Key' },
+        { label: 'Local heatmap, reaction, hook & audio scoring', meta: 'No API Key' },
         { label: 'Topic boundary & deduplication pass', meta: 'Fast Local' }
       ]
     : [
@@ -11230,7 +11230,7 @@ function renderClipperWorkflow(proj) {
   const transcribeProvider = proj.transcribe_provider || 'YouTube Captions';
   const rawScoring = String(proj.scoring_mode || '').toLowerCase();
   const scoringLabel = rawScoring === 'local'
-    ? 'Local Offline'
+    ? 'Local (No API Key)'
     : (rawScoring === 'gemini' ? 'Gemini AI' : (rawScoring === 'openai' ? 'OpenAI-compatible' : 'AI Ranking'));
   const downloadLabel = proj.download_mode === 'fast_partial' ? 'Fast Partial (yt-dlp)' : 'yt-dlp';
   const microSteps = isTrimProject ? [

@@ -48,7 +48,7 @@ Pass `save_to` to `get_clips` so the clips are copied to the machine the agent r
 | `video_info` | Title, duration and thumbnail of a link, without downloading. |
 | `clip_video` | Starts a job and returns its `job_id` at once. Without `segments`, Luna's AI picks `num_clips` moments and writes a caption for each. With `segments`, it cuts the given ranges. |
 | `job_status` | Status, stage, progress, error and whether a failed job can be retried. |
-| `get_clips` | For a completed job: title, time range, score, caption and download URL of each clip. `save_to` downloads them into a local folder. |
+| `get_clips` | For a completed job: title, time range, score, caption and download URL of each clip. `save_to` writes atomically via a temporary file and verifies `Content-Length`, preserving existing clips on timeout or interrupted transfers. |
 | `retry_job` | Runs a failed job again with the same settings, reusing finished downloads. |
 | `cancel_job` | Stops a running job and deletes its partial files. |
 | `list_projects` | Workspaces in the media vault. |
@@ -76,7 +76,7 @@ Shortened output:
 tools: cancel_job, check_setup, clip_video, get_clips, job_status, list_projects, retry_job, video_info
 > check_setup({})
 { "llm_provider": "gemini", "transcribe_provider": "groq",
-  "api_keys_set": { "openai": false, "gemini": true, "groq": true }, ... }
+  "api_keys_set": { "openai": false, "gemini": true, "groq": true, "elevenlabs": false }, ... }
 > clip_video on an unsupported site -> {"error": "Error executing tool clip_video: Luna answered 400: Only YouTube, Instagram and TikTok links are supported."}
 > clip_video({"url": "https://www.youtube.com/watch?v=example", "num_clips": 2})
 { "job_id": "a1b2c3d4", "status": "queued", "next": "Call job_status every 15 to 30 seconds until it finishes." }

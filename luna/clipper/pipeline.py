@@ -14,6 +14,7 @@ from .downloader import (
     _extract_youtube_video_id,
     _load_download_info_sidecar,
     _resolve_local_path,
+    _set_last_download_info,
     download_audio_only,
     download_clip_sections,
     download_youtube_local,
@@ -180,6 +181,7 @@ def generate_shorts(
         cached_meta = _load_download_info_sidecar([shared_video_cache_dir()], vid) if vid else None
         if cached_meta and float(cached_meta.get("duration") or 0.0) > 0.0:
             meta_info = cached_meta
+            _set_last_download_info(cached_meta)
         else:
             try:
                 meta_info = probe_youtube_metadata(youtube_url)

@@ -4692,14 +4692,14 @@ def export_studio_clip_to_workspace(
             raise RuntimeError("Cancelled")
 
         _append_workspace_file_record(folder, project_id, proj, file_record)
-    except RuntimeError as exc:
-        if str(exc) == "Cancelled":
-            for p_clean in (dst_path, cover_dst):
-                if p_clean and os.path.isfile(p_clean):
-                    try:
-                        os.remove(p_clean)
-                    except OSError:
-                        pass
+    except Exception as exc:
+        for p_clean in (dst_path, cover_dst):
+            if p_clean and os.path.isfile(p_clean):
+                try:
+                    os.remove(p_clean)
+                except OSError:
+                    pass
+        if isinstance(exc, RuntimeError) and str(exc) == "Cancelled":
             return None, "Cancelled"
         raise
 
@@ -5525,11 +5525,17 @@ def get_or_build_studio_filmstrip(
             "dur": round(dur, 3),
             "times": times,
         }
+        tmp_m = f"{meta_path}.{uuid.uuid4().hex[:8]}.tmp"
         try:
-            tmp_m = f"{meta_path}.{uuid.uuid4().hex[:8]}.tmp"
             with open(tmp_m, "w", encoding="utf-8") as f:
                 json.dump(manifest, f)
             os.replace(tmp_m, meta_path)
         except Exception:
             pass
+        finally:
+            if os.path.exists(tmp_m):
+                try:
+                    os.remove(tmp_m)
+                except OSError:
+                    pass
         return manifest, None

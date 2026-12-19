@@ -1260,9 +1260,9 @@
               </td>
               <td class="py-4 px-4 align-top whitespace-nowrap">
                 <div class="font-mono text-zinc-200 text-[12.5px]">9:16 · 16:9 · 1:1 · 3:4</div>
-                <span class="block mt-0.5 text-[11px] text-zinc-400">LLM or Local Offline</span>
+                <span class="block mt-0.5 text-[11px] text-zinc-400">LLM or Local (No API Key)</span>
               </td>
-              <td class="py-4 pl-4 pr-0 align-top text-zinc-400">Extract 3-7 ranked clips with Center Crop, Face Track, Dual Split, or Gaming Split and Fast Partial section fetch for long VODs, then style subtitles cleanly in AI Clipper Studio.</td>
+              <td class="py-4 pl-4 pr-0 align-top text-zinc-400">Extract 3-15 ranked clips with Center Crop, Face Track, Dual Split, or Gaming Split and Fast Partial section fetch for long VODs, then style subtitles cleanly in AI Clipper Studio.</td>
             </tr>
 
             <tr class="hover:bg-white/[0.02]">
@@ -1507,14 +1507,14 @@
         <!-- Item 2: API keys -->
         <div class="py-6 space-y-2">
           <div class="flex items-center justify-between gap-2 text-xs">
-            <span class="text-sm font-semibold text-white">2. AI Providers &amp; Offline Mode</span>
+            <span class="text-sm font-semibold text-white">2. AI Providers &amp; Local Mode (No API Key)</span>
             <span class="text-zinc-400 font-mono text-[11px]">Settings &rarr; AI Providers</span>
           </div>
           <p class="text-xs text-zinc-400 leading-relaxed">
-            Studio downloads (Full HD Video, Video Trimmer, Instagram Reels, TikTok Clean, and Audio MP3) work with zero API keys. In AI Clipper, you can run completely offline with <strong>Local (No API Key)</strong> + <strong>Auto (YouTube Captions First)</strong>, or add cloud keys in <strong>Settings &rarr; AI Providers</strong> using the key-link shortcut, hover info hints, <strong>Test Connection</strong>, <strong>Change Key</strong>, or Trash key removal:
+            Studio downloads (Full HD Video, Video Trimmer, Instagram Reels, TikTok Clean, and Audio MP3) work with zero API keys. In AI Clipper, you can run without AI API keys using <strong>Local (No API Key)</strong> + <strong>Auto (YouTube Captions First)</strong> (internet is still required to fetch YouTube videos and captions), or add cloud keys in <strong>Settings &rarr; AI Providers</strong> using the key-link shortcut, hover info hints, <strong>Test Connection</strong>, <strong>Change Key</strong>, or Trash key removal:
           </p>
           <ul class="guide-flow-step-points">
-            <li><strong>Clip Analysis Provider:</strong> Choose Auto, OpenAI-compatible (OpenAI, OpenRouter, custom base URLs with automatic chat model loading), Google Gemini, or Local (No API Key) offline scoring using captions, heatmap, and audio cues.</li>
+            <li><strong>Clip Analysis Provider:</strong> Choose Auto, OpenAI-compatible (OpenAI, OpenRouter, custom base URLs with automatic chat model loading), Google Gemini, or Local (No API Key) local scoring using captions, heatmap, and audio cues.</li>
             <li><strong>Transcription Provider:</strong> Defaults to Auto (YouTube Captions First), which reads native YouTube captions for free before falling back to Groq Whisper, ElevenLabs Scribe, Gemini, or Local Whisper. YouTube Captions Only (Free) skips paid STT completely.</li>
             <li><strong>Privacy Boundary:</strong> Video downloads and FFmpeg cuts run locally; cloud providers only receive transcripts (and audio when cloud transcription is used).</li>
           </ul>
@@ -1872,7 +1872,7 @@
                       <p class="text-[11px] text-zinc-400">Turns on Local (No API Key), YouTube Captions Only (Free), and Fast Partial automatically. Changing any of those three turns this mode off.</p>
                     </div>
                   </div>
-                  <p class="luna-setting-row-sub">Local offline clipping, YouTube captions, and Fast Partial. No API keys needed.</p>
+                  <p class="luna-setting-row-sub">Local highlight scoring, YouTube captions, and Fast Partial. No AI API keys needed.</p>
                 </div>
                 <div class="luna-setting-row-control">
                   <div class="luna-setting-control-slot justify-end">
@@ -1902,7 +1902,7 @@
                     </button>
                     <div id="llmProviderInfoPopover" class="luna-info-popover hidden">
                       <div class="font-medium text-white mb-1">Clip Analysis Provider</div>
-                      <p class="text-[11px] text-zinc-400">Auto chooses your configured cloud AI key first. Local (No API Key) ranks moments offline using captions, heatmap, and audio cues.</p>
+                      <p class="text-[11px] text-zinc-400">Auto chooses your configured cloud AI key first. Local (No API Key) ranks moments locally using captions, heatmap, and audio cues.</p>
                     </div>
                   </div>
                 </div>
