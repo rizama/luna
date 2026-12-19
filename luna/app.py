@@ -393,6 +393,28 @@ def cleanup_expired_jobs(max_age_hours: float = 24.0, max_age_days: Optional[int
             continue
     if removed:
         logger.info(f"Removed {removed} expired job folder(s) from {OUTPUT_DIR}")
+    uploads_dir = os.path.join(OUTPUT_DIR, "_uploads")
+    if os.path.isdir(uploads_dir):
+        active_uploads = {
+            (job_requests.get(jid) or {}).get("local_video_id")
+            for jid, jinfo in jobs.items()
+            if jinfo.get("status") in ("queued", "processing")
+        }
+        try:
+            upload_entries = os.listdir(uploads_dir)
+        except OSError:
+            upload_entries = []
+        for uname in upload_entries:
+            if not re.fullmatch(r"[0-9a-f]{8,32}", uname) or uname in active_uploads:
+                continue
+            upath = os.path.join(uploads_dir, uname)
+            if not os.path.isdir(upath):
+                continue
+            try:
+                if os.path.getmtime(upath) < cutoff:
+                    shutil.rmtree(upath, ignore_errors=True)
+            except OSError:
+                continue
     return removed
 
 
@@ -1285,8 +1307,80 @@ class InfoRequest(BaseModel):
     url: str
 
 
+ALLOWED_LOCAL_VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm"})
+MAX_LOCAL_VIDEO_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB
+_LOCAL_VIDEO_ACTIONS = frozenset({"type_yt_ai_clip", "ai_clip", "type_yt_video", "type_yt_clip", "manual_clip"})
+
+
+def _uploads_root() -> str:
+    return os.path.join(OUTPUT_DIR, "_uploads")
+
+
+def _safe_local_upload_path(upload_id: str) -> str:
+    """Resolve and verify an uploaded video path inside OUTPUT_DIR/_uploads/<upload_id>."""
+    uid = (upload_id or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{8,32}", uid):
+        raise ValueError("Invalid uploaded video ID.")
+    root = _uploads_root()
+    folder = _safe_join(root, uid)
+    if not os.path.isdir(folder) or not _path_is_inside(folder, [root]):
+        raise ValueError("Uploaded video was not found or has expired. Upload the file again.")
+    for name in sorted(os.listdir(folder)):
+        ext = os.path.splitext(name)[1].lower()
+        if ext in ALLOWED_LOCAL_VIDEO_EXTS:
+            cand = os.path.join(folder, name)
+            if os.path.isfile(cand) and _path_is_inside(cand, [folder]):
+                return cand
+    raise ValueError("Uploaded video file is missing. Upload the file again.")
+
+
+def _probe_local_video_meta(path: str) -> Dict[str, Any]:
+    """Verify at least one video stream exists and extract duration/dimensions via ffprobe."""
+    ensure_ffmpeg()
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "json",
+            path,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise ValueError("Uploaded file is not a readable video.")
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise ValueError("Uploaded file is not a readable video.") from exc
+    streams = data.get("streams") or []
+    if not streams:
+        raise ValueError("Uploaded file contains no video stream.")
+    fmt = data.get("format") or {}
+    try:
+        duration = float(fmt.get("duration") or 0.0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    width = int(streams[0].get("width") or 0)
+    height = int(streams[0].get("height") or 0)
+    if width <= 0 or height <= 0:
+        raise ValueError("Uploaded file has invalid video dimensions.")
+    return {"duration": duration, "width": width, "height": height}
+
+
 class ProcessRequest(BaseModel):
-    url: str
+    url: str = ""
+    local_video_id: Optional[str] = None
     action: Literal[
         "type_yt_ai_clip", "type_yt_video", "type_yt_short", "type_yt_mp3",
         "type_ig_reels", "ig_reels", "type_ig_mp3", "type_tt_video", "tt_video",
@@ -2308,8 +2402,11 @@ def _worker_process(job_id: str, req: ProcessRequest):
     os.makedirs(job_output_dir, exist_ok=True)
     vault_saved = False
 
-    url = req.url.strip()
-    platform = detect_platform(url)
+    url = (req.url or "").strip()
+    local_video_path: Optional[str] = None
+    if req.local_video_id:
+        local_video_path = _safe_local_upload_path(req.local_video_id)
+    platform = "local" if local_video_path else detect_platform(url)
     action = req.action
     ws_name = req.workspace_name or "Workspace 01"
     if ws_name == ".." or "/" in ws_name or "\\" in ws_name:
@@ -2497,7 +2594,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["stage_detail"] = "Complete"
 
             result = generate_shorts(
-                youtube_url=url,
+                youtube_url=local_video_path or url,
                 num_clips=req.num_clips,
                 aspect_ratio=req.aspect_ratio,
                 download_format=req.quality,
@@ -2624,7 +2721,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     platform=platform if platform != "unknown" else "youtube",
                     source_title=source_title,
                     files_to_save=files_for_proj,
-                    source_url=url,
+                    source_url=None if local_video_path else url,
                     channel=result.get("channel") if isinstance(result, dict) else None,
                     transcribe_provider=result.get("transcribe_provider") if isinstance(result, dict) else None,
                     aspect_ratio=req.aspect_ratio,
@@ -2653,15 +2750,22 @@ def _worker_process(job_id: str, req: ProcessRequest):
         elif action in ("type_yt_video", "type_yt_short"):
             if jobs.get(job_id, {}).get("cancelled"):
                 return
-            jobs[job_id]["stage"] = "downloading"
-            jobs[job_id]["logs"].append(f"Downloading YouTube video ({req.quality}p)...")
+            if local_video_path:
+                jobs[job_id]["stage"] = "saving"
+                jobs[job_id]["progress"] = 50.0
+                jobs[job_id]["logs"].append("Preparing uploaded video...")
+                file_path = os.path.join(job_output_dir, os.path.basename(local_video_path))
+                shutil.copy2(local_video_path, file_path)
+            else:
+                jobs[job_id]["stage"] = "downloading"
+                jobs[job_id]["logs"].append(f"Downloading YouTube video ({req.quality}p)...")
 
-            file_path = download_youtube_video(
-                url,
-                job_output_dir,
-                req.quality,
-                progress_hook=progress_hook,
-            )
+                file_path = download_youtube_video(
+                    url,
+                    job_output_dir,
+                    req.quality,
+                    progress_hook=progress_hook,
+                )
             if jobs.get(job_id, {}).get("cancelled"):
                 return
 
@@ -2704,9 +2808,9 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 saved_proj = _save_project_to_vault(
                     workspace_name=ws_name,
                     action=action,
-                    platform="youtube",
+                    platform="local" if local_video_path else "youtube",
                     source_title=filename,
-                    source_url=url,
+                    source_url=None if local_video_path else url,
                     files_to_save=[{
                         "file_path": file_path,
                         "title": filename,
@@ -2907,8 +3011,6 @@ def _worker_process(job_id: str, req: ProcessRequest):
         elif action in ("type_yt_clip", "manual_clip"):
             if jobs.get(job_id, {}).get("cancelled"):
                 return
-            jobs[job_id]["stage"] = "downloading"
-            jobs[job_id]["logs"].append("Downloading source video...")
 
             # Prepare segments
             raw_segments = req.segments or []
@@ -2934,37 +3036,45 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     "end_s": et_s,
                 })
 
-            base_opts = {
-                "format": (
-                    "bestvideo[height<=1080]+bestaudio[format_note*=original]/"
-                    "bestvideo[height<=1080]+bestaudio/best"
-                ),
-                "format_sort": CLIPPER_FORMAT_SORT,
-                "outtmpl": os.path.join(job_output_dir, "full.%(ext)s"),
-                "merge_output_format": "mp4",
-                "noplaylist": True,
-                "match_filter": reject_active_livestream_filter,
-            }
-            if progress_hook:
-                base_opts["progress_hooks"] = [progress_hook]
-            opts = get_ytdl_base_opts(base_opts)
+            if local_video_path:
+                full_path = local_video_path
+                title = os.path.splitext(os.path.basename(local_video_path))[0] or "video"
+                channel = ""
+            else:
+                jobs[job_id]["stage"] = "downloading"
+                jobs[job_id]["logs"].append("Downloading source video...")
 
-            def _run_trim_dl(cur_opts):
-                with create_youtube_dl(cur_opts) as ydl:
-                    return ydl.extract_info(url, download=True)
+                base_opts = {
+                    "format": (
+                        "bestvideo[height<=1080]+bestaudio[format_note*=original]/"
+                        "bestvideo[height<=1080]+bestaudio/best"
+                    ),
+                    "format_sort": CLIPPER_FORMAT_SORT,
+                    "outtmpl": os.path.join(job_output_dir, "full.%(ext)s"),
+                    "merge_output_format": "mp4",
+                    "noplaylist": True,
+                    "match_filter": reject_active_livestream_filter,
+                }
+                if progress_hook:
+                    base_opts["progress_hooks"] = [progress_hook]
+                opts = get_ytdl_base_opts(base_opts)
 
-            info = run_ydl_with_cookie_fallback(opts, _run_trim_dl)
-            title = info.get("title", "video")
-            channel = info.get("uploader") or info.get("channel") or ""
+                def _run_trim_dl(cur_opts):
+                    with create_youtube_dl(cur_opts) as ydl:
+                        return ydl.extract_info(url, download=True)
 
-            full_path = None
-            for ext in ["mp4", "mkv", "webm"]:
-                cand = os.path.join(job_output_dir, f"full.{ext}")
-                if os.path.exists(cand):
-                    full_path = cand
-                    break
-            if not full_path:
-                raise RuntimeError("Downloaded file was not found")
+                info = run_ydl_with_cookie_fallback(opts, _run_trim_dl)
+                title = info.get("title", "video")
+                channel = info.get("uploader") or info.get("channel") or ""
+
+                full_path = None
+                for ext in ["mp4", "mkv", "webm"]:
+                    cand = os.path.join(job_output_dir, f"full.{ext}")
+                    if os.path.exists(cand):
+                        full_path = cand
+                        break
+                if not full_path:
+                    raise RuntimeError("Downloaded file was not found")
 
             if jobs.get(job_id, {}).get("cancelled"):
                 return
@@ -3127,15 +3237,84 @@ def _missing_ai_clip_api_keys() -> Optional[str]:
     return f"{joined} API keys are required for AI Short Clips."
 
 
+@app.post("/api/upload-video")
+async def api_upload_video(
+    request: Request,
+    filename: str = Query("video.mp4"),
+):
+    display_name = os.path.basename(filename or "video.mp4").strip() or "video.mp4"
+    ext = os.path.splitext(display_name)[1].lower()
+    if ext not in ALLOWED_LOCAL_VIDEO_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported video format ({ext or 'unknown'}). Allowed: MP4, MOV, MKV, WebM.",
+        )
+
+    safe_stem = sanitize_title(os.path.splitext(display_name)[0] or "video")
+    safe_name = f"{safe_stem}{ext}"
+    upload_id = uuid.uuid4().hex[:12]
+    upload_dir = os.path.join(_uploads_root(), upload_id)
+    os.makedirs(upload_dir, exist_ok=True)
+    target_path = os.path.join(upload_dir, safe_name)
+
+    total_bytes = 0
+    try:
+        with open(target_path, "wb") as out_f:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total_bytes += len(chunk)
+                if total_bytes > MAX_LOCAL_VIDEO_BYTES:
+                    raise HTTPException(status_code=413, detail="Video file exceeds 2 GB upload limit.")
+                out_f.write(chunk)
+        if total_bytes <= 0:
+            raise HTTPException(status_code=400, detail="Uploaded video file is empty.")
+        meta = await asyncio.to_thread(_probe_local_video_meta, target_path)
+        return {
+            "upload_id": upload_id,
+            "filename": safe_name,
+            "size_bytes": total_bytes,
+            "duration": meta["duration"],
+            "width": meta["width"],
+            "height": meta["height"],
+        }
+    except HTTPException:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise
+    except ValueError as err:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=str(err))
+    except Exception as err:
+        shutil.rmtree(upload_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Failed to process uploaded video: {err}")
+
+
 @app.post("/api/process")
 async def api_process(req: ProcessRequest, background_tasks: BackgroundTasks):
-    problem = external_url_problem(req.url)
-    if problem:
-        raise HTTPException(status_code=400, detail=problem)
-    req = _enforce_youtube_short_policy(req)
-    _enforce_ai_clip_platform_policy(req)
+    local_video_path: Optional[str] = None
+    if req.local_video_id:
+        if req.action not in _LOCAL_VIDEO_ACTIONS:
+            raise HTTPException(
+                status_code=400,
+                detail="Uploaded video files support AI Short Clips, Full Video Studio, and Video Trimmer only.",
+            )
+        try:
+            local_video_path = _safe_local_upload_path(req.local_video_id)
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail=str(err))
+    else:
+        problem = external_url_problem(req.url)
+        if problem:
+            raise HTTPException(status_code=400, detail=problem)
+        req = _enforce_youtube_short_policy(req)
+        _enforce_ai_clip_platform_policy(req)
     if req.action in ("type_yt_ai_clip", "ai_clip") and free_fast_mode():
         req = req.model_copy(update={"zero_api": True, "fast_mode": True})
+    if req.action in ("type_yt_ai_clip", "ai_clip") and local_video_path and transcribe_provider() == "youtube":
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded local videos have no YouTube captions. Switch Transcription provider in Settings to Auto, Local Whisper, or a cloud speech-to-text provider.",
+        )
     if req.action in ("type_yt_ai_clip", "ai_clip") and not req.zero_api:
         missing_key_msg = _missing_ai_clip_api_keys()
         if missing_key_msg:
@@ -3153,21 +3332,24 @@ async def api_process(req: ProcessRequest, background_tasks: BackgroundTasks):
             probe_youtube_metadata,
             shared_video_cache_dir,
         )
-        from .clipper.pipeline import validate_clip_count_for_duration
+        from .clipper.pipeline import _probe_local_media_duration, validate_clip_count_for_duration
 
         pre_dur: Optional[float] = None
-        vid = _extract_youtube_video_id(req.url)
-        if vid:
-            cached_meta = _load_download_info_sidecar([shared_video_cache_dir()], vid)
-            if cached_meta and float(cached_meta.get("duration") or 0.0) > 0.0:
-                pre_dur = float(cached_meta["duration"])
-        if pre_dur is None:
-            try:
-                probed = await asyncio.to_thread(probe_youtube_metadata, req.url)
-                if probed and float(probed.get("duration") or 0.0) > 0.0:
-                    pre_dur = float(probed["duration"])
-            except Exception as probe_err:
-                print(f"[api/process] custom clip duration pre-check fallback to worker ({probe_err})", flush=True)
+        if local_video_path:
+            pre_dur = await asyncio.to_thread(_probe_local_media_duration, local_video_path)
+        else:
+            vid = _extract_youtube_video_id(req.url)
+            if vid:
+                cached_meta = _load_download_info_sidecar([shared_video_cache_dir()], vid)
+                if cached_meta and float(cached_meta.get("duration") or 0.0) > 0.0:
+                    pre_dur = float(cached_meta["duration"])
+            if pre_dur is None:
+                try:
+                    probed = await asyncio.to_thread(probe_youtube_metadata, req.url)
+                    if probed and float(probed.get("duration") or 0.0) > 0.0:
+                        pre_dur = float(probed["duration"])
+                except Exception as probe_err:
+                    print(f"[api/process] custom clip duration pre-check fallback to worker ({probe_err})", flush=True)
         try:
             validate_clip_count_for_duration(req.num_clips, pre_dur)
         except ValueError as dur_err:
@@ -3211,7 +3393,8 @@ async def api_process(req: ProcessRequest, background_tasks: BackgroundTasks):
     effective_analysis_mode = "local" if (req.zero_api or llm_provider() == "local") else llm_provider()
     jobs[job_id] = {
         "id": job_id,
-        "url": req.url.strip(),
+        "url": f"local://{os.path.basename(local_video_path)}" if local_video_path else req.url.strip(),
+        "local_video_id": req.local_video_id,
         "action": req.action,
         "quality": req.quality,
         "workspace_name": req.workspace_name or "Workspace 01",
