@@ -63,6 +63,10 @@ from .clipper.clipper import _get_encoder_flags
 from .clipper.config import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_OPENAI_BASE_URL,
+    antigravity_bin,
+    antigravity_model,
+    antigravity_profile,
+    antigravity_timeout_s,
     clip_language,
     default_fast_partial,
     elevenlabs_base_url,
@@ -254,6 +258,10 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
 app.mount("/output", StaticFiles(directory=OUTPUT_DIR), name="output")
 app.mount("/media-vault", DynamicStorageStaticFiles(directory=storage_root), name="media-vault")
+
+from .antigravity_routes import router as antigravity_router  # noqa: E402
+
+app.include_router(antigravity_router)
 
 jobs: Dict[str, Dict] = {}
 
@@ -3102,6 +3110,10 @@ def _missing_ai_clip_api_keys() -> Optional[str]:
     elif active_llm == "openai":
         if not os.getenv("OPENAI_API_KEY", "").strip():
             missing.append("OpenAI")
+    elif active_llm == "antigravity":
+        from .clipper.antigravity_acp import is_available
+        if not is_available():
+            missing.append("Antigravity CLI")
 
     active_transcribe = transcribe_provider()
     if active_transcribe in ("auto", "youtube", "whisper"):
@@ -3733,6 +3745,10 @@ class SettingsUpdateRequest(BaseModel):
     openai_api_key: Optional[str] = None
     openai_base_url: Optional[str] = None
     openai_model: Optional[str] = None
+    antigravity_bin: Optional[str] = None
+    antigravity_model: Optional[str] = None
+    antigravity_profile: Optional[str] = None
+    antigravity_timeout_s: Optional[int] = Field(default=None, ge=10, le=1800)
     gemini_api_key: Optional[str] = None
     groq_api_key: Optional[str] = None
     elevenlabs_api_key: Optional[str] = None
@@ -3751,7 +3767,7 @@ class SettingsUpdateRequest(BaseModel):
             raise ValueError("API key is too long")
         return cleaned
 
-    @field_validator("openai_model", "storage_dir")
+    @field_validator("openai_model", "antigravity_bin", "antigravity_model", "antigravity_profile", "storage_dir")
     @classmethod
     def _check_single_line(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
@@ -3787,6 +3803,8 @@ async def api_get_settings():
     ytdlp_ver = str(getattr(yt_dlp.version, "__version__", "v2025.02.19"))
     curr_storage = get_storage_root()
 
+    from .clipper.antigravity_acp import is_available as is_antigravity_ready
+
     openai_key = os.getenv("OPENAI_API_KEY", "")
     gemini_key = os.getenv("GEMINI_API_KEY", "")
     groq_key = os.getenv("GROQ_API_KEY", "")
@@ -3807,6 +3825,11 @@ async def api_get_settings():
         "has_openai_api_key": bool(openai_key.strip()),
         "openai_base_url": openai_base_url(),
         "openai_model": openai_model(),
+        "antigravity_bin": antigravity_bin(),
+        "antigravity_model": antigravity_model(),
+        "antigravity_profile": antigravity_profile(),
+        "antigravity_timeout_s": antigravity_timeout_s(),
+        "antigravity_ready": is_antigravity_ready(),
         "gemini_api_key": _mask_key(gemini_key),
         "has_gemini_api_key": bool(gemini_key.strip()),
         "gemini_model": os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL,
@@ -3834,7 +3857,7 @@ async def api_save_settings(req: SettingsUpdateRequest):
     # Blank means automatic, see llm_provider() in the clipper config.
     if req.llm_provider is not None:
         value = req.llm_provider.strip().lower()
-        if value not in ("", "openai", "gemini", "local"):
+        if value not in ("", "openai", "gemini", "local", "antigravity"):
             raise HTTPException(status_code=400, detail="Unknown clip analysis provider")
         updates["LLM_PROVIDER"] = value
     if req.transcribe_provider is not None:
@@ -3880,12 +3903,22 @@ async def api_save_settings(req: SettingsUpdateRequest):
     if req.openai_base_url is not None and req.openai_base_url.strip():
         if not req.openai_base_url.strip().startswith(("http://", "https://")):
             raise HTTPException(status_code=400, detail="Base URL must start with http:// or https://")
+    if req.antigravity_profile is not None:
+        from .clipper.antigravity_acp import normalize_profile
+        try:
+            updates["ANTIGRAVITY_PROFILE"] = normalize_profile(req.antigravity_profile)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     for env_key, value in (
         ("OPENAI_BASE_URL", req.openai_base_url),
         ("OPENAI_MODEL", req.openai_model),
+        ("ANTIGRAVITY_BIN", req.antigravity_bin),
+        ("ANTIGRAVITY_MODEL", req.antigravity_model),
     ):
         if value is not None:
             updates[env_key] = value.strip()
+    if req.antigravity_timeout_s is not None:
+        updates["ANTIGRAVITY_TIMEOUT_S"] = str(req.antigravity_timeout_s)
     # A blank secret means "keep the stored one", and so does re-submitting the masked
     # hint: the UI only ever receives a mask, so echoing it back must not destroy a key.
     for env_key, value in (

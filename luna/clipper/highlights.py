@@ -439,6 +439,9 @@ def _has_llm_credentials() -> bool:
         return bool(os.getenv("OPENAI_API_KEY", "").strip())
     if provider == "gemini":
         return bool(os.getenv("GEMINI_API_KEY", "").strip())
+    if provider == "antigravity":
+        from .antigravity_acp import is_available
+        return is_available()
     return False
 
 

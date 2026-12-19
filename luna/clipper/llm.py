@@ -516,4 +516,7 @@ def call_llm(prompt: str, cancel_event: Optional[threading.Event] = None) -> str
         return call_openai_llm(prompt, cancel_event=cancel_event)
     if provider == "gemini":
         return call_gemini_llm(prompt, cancel_event=cancel_event)
-    raise RuntimeError(f"Unknown LLM_PROVIDER={provider!r}. Use 'openai' or 'gemini'.")
+    if provider == "antigravity":
+        from .antigravity_acp import complete
+        return complete(prompt, cancel_event=cancel_event)
+    raise RuntimeError(f"Unknown LLM_PROVIDER={provider!r}. Use 'openai', 'gemini', or 'antigravity'.")

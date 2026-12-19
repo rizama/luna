@@ -99,6 +99,33 @@ def gemini_model() -> str:
     return os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
 
 
+def antigravity_bin() -> str:
+    return os.getenv("ANTIGRAVITY_BIN", "").strip()
+
+
+def antigravity_model() -> str:
+    return os.getenv("ANTIGRAVITY_MODEL", "").strip()
+
+
+def antigravity_profile() -> str:
+    return os.getenv("ANTIGRAVITY_PROFILE", "").strip() or "default"
+
+
+def antigravity_timeout_s() -> int:
+    raw = os.getenv("ANTIGRAVITY_TIMEOUT_S", "").strip()
+    try:
+        return max(10, int(raw)) if raw else 120
+    except ValueError:
+        return 120
+
+
+def antigravity_data_root() -> str:
+    root = os.getenv("ANTIGRAVITY_DATA_DIR", "").strip()
+    if root:
+        return os.path.expanduser(root)
+    return os.path.join(ROOT_DIR, "output", "antigravity")
+
+
 # Kept as groq_base_url()'s fallback: existing callers and tests still patch
 # this module-level name.
 GROQ_BASE_URL = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")

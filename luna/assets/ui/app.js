@@ -2848,7 +2848,11 @@ function buildAiClipTaskSteps(usePartial, qualityBadge, analysisMode) {
   const isLocal = String(analysisMode || '').toLowerCase() === 'local';
   const analysisBadge = isLocal
     ? 'Local Engine'
-    : (analysisMode === 'gemini' ? 'Gemini AI' : (analysisMode === 'openai' ? 'OpenAI' : 'AI Scoring'));
+    : (analysisMode === 'gemini'
+      ? 'Gemini AI'
+      : (analysisMode === 'openai'
+        ? 'OpenAI'
+        : (analysisMode === 'antigravity' ? 'Antigravity' : 'AI Scoring')));
   const analysisDetails = isLocal
     ? [
         { label: 'Offline heatmap, reaction, hook & audio scoring', meta: 'No API Key' },
@@ -3761,6 +3765,11 @@ async function checkAiClipApiKeysBeforeGenerate() {
       missing.push('Gemini');
     } else if (activeLlm === 'openai' && !cfg.has_openai_api_key) {
       missing.push('OpenAI');
+    } else if (activeLlm === 'antigravity' && cfg.antigravity_ready === false) {
+      return {
+        ok: false,
+        message: 'Antigravity CLI is not detected. Install Antigravity CLI or set Binary Path in Settings.',
+      };
     }
 
     if (activeTranscribe === 'auto' || activeTranscribe === 'youtube' || activeTranscribe === 'whisper') {
@@ -6675,6 +6684,9 @@ function syncLlmProviderUI() {
   const val = (document.getElementById('selectLlmProvider')?.value || '').trim().toLowerCase();
   const hint = document.getElementById('localModeHint');
   if (hint) hint.classList.toggle('hidden', val !== 'local');
+  const agPanel = document.getElementById('antigravityPanel');
+  if (agPanel) agPanel.classList.toggle('hidden', val !== 'antigravity');
+  if (val !== 'antigravity') closeMenu('antigravityProfileMenu');
 }
 
 function syncTranscribeUI() {
@@ -6734,6 +6746,9 @@ function toggleFreeFastMode() {
       aiFastMode = Boolean(preFreeFastDraft.fast_partial_default);
       preFreeFastDraft = null;
       syncLlmProviderUI();
+      if (llmInput && llmInput.value === 'antigravity' && typeof loadAntigravityStatus === 'function') {
+        loadAntigravityStatus();
+      }
       syncTranscribeUI();
       updateAiOptionsButtonsUI();
     }
@@ -6760,6 +6775,7 @@ async function setLlmProvider(value) {
   if (input) input.value = value || '';
   syncLlmProviderUI();
   if ((value || '') === 'openai' && typeof loadOpenaiModels === 'function') loadOpenaiModels();
+  if (nextVal === 'antigravity' && typeof loadAntigravityStatus === 'function') loadAntigravityStatus();
   syncSettingsDirtyState();
 }
 
@@ -6844,6 +6860,289 @@ function selectOpenaiModel(value) {
   syncSettingsDirtyState();
 }
 
+const ANTIGRAVITY_PROFILE_RE = /^[a-z0-9_-]{1,32}$/;
+let antigravityProfiles = ['default'];
+let antigravityActionBusy = false;
+let antigravityProfileCreating = false;
+let antigravityStatusReqSeq = 0;
+
+function getSelectedAntigravityProfile() {
+  return (document.getElementById('selectAntigravityProfile')?.value || 'default').trim() || 'default';
+}
+
+function syncAntigravityProfileUI() {
+  syncLogoSelect({
+    hiddenId: 'selectAntigravityProfile', menuId: 'antigravityProfileMenu',
+    labelId: 'antigravityProfileTriggerLabel',
+  });
+  const labelBox = document.getElementById('antigravityProfileTriggerLabel');
+  if (labelBox && !labelBox.textContent) {
+    labelBox.textContent = getSelectedAntigravityProfile();
+  }
+}
+
+function renderAntigravityProfileItems(profiles) {
+  const list = [];
+  const seen = new Set();
+  const add = (value) => {
+    const name = String(value || '').trim();
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    list.push(name);
+  };
+  add('default');
+  if (Array.isArray(profiles)) profiles.forEach(add);
+  add(getSelectedAntigravityProfile());
+  antigravityProfiles = list;
+
+  const items = document.getElementById('antigravityProfileItems');
+  if (!items) return;
+  items.replaceChildren();
+  list.forEach((name) => {
+    items.appendChild(buildSelectRow(name, name, () => selectAntigravityProfile(name)));
+  });
+  attachSettingsGliding(document.getElementById('antigravityProfileMenu'));
+  syncAntigravityProfileUI();
+}
+
+function selectAntigravityProfile(profile) {
+  const nextProfile = (profile || 'default').trim() || 'default';
+  const hidden = document.getElementById('selectAntigravityProfile');
+  if (hidden) hidden.value = nextProfile;
+  syncAntigravityProfileUI();
+  closeMenu('antigravityProfileMenu');
+  setAntigravityActionStatus('');
+  syncSettingsDirtyState();
+  loadAntigravityStatus(nextProfile);
+}
+
+function setAntigravityStatusBadge(state, badgeText, detailText) {
+  const badge = document.getElementById('antigravityStatusBadge');
+  if (badge) {
+    badge.textContent = badgeText || '';
+    const base = 'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium';
+    if (state === 'ready') {
+      badge.className = `${base} border-emerald-500/30 bg-emerald-500/15 text-emerald-400`;
+    } else if (state === 'warn') {
+      badge.className = `${base} border-white/[0.12] bg-white/[0.06] text-amber-400`;
+    } else if (state === 'error') {
+      badge.className = `${base} border-white/[0.12] bg-white/[0.06] text-red-400`;
+    } else {
+      badge.className = `${base} border-white/[0.12] bg-white/[0.06] text-zinc-400`;
+    }
+  }
+  const detail = document.getElementById('antigravityStatusDetail');
+  if (detail) detail.textContent = detailText || '';
+}
+
+function setAntigravityActionStatus(text, tone) {
+  const el = document.getElementById('antigravityActionStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  const toneClass = tone === 'success'
+    ? 'text-emerald-400'
+    : (tone === 'error'
+      ? 'text-red-400'
+      : (tone === 'busy' ? 'text-amber-400' : 'text-zinc-400'));
+  el.className = `luna-setting-status-line w-full font-mono ${toneClass}`;
+}
+
+function setAntigravityBusy(busyAction) {
+  antigravityActionBusy = Boolean(busyAction);
+  const loginBtn = document.getElementById('btnAntigravityLogin');
+  const testBtn = document.getElementById('btnAntigravityTest');
+  if (loginBtn) {
+    loginBtn.disabled = antigravityActionBusy;
+    loginBtn.setAttribute('aria-busy', busyAction === 'login' ? 'true' : 'false');
+    loginBtn.textContent = busyAction === 'login' ? 'Menunggu login...' : 'Login dengan Google';
+  }
+  if (testBtn) {
+    testBtn.disabled = antigravityActionBusy;
+    testBtn.setAttribute('aria-busy', busyAction === 'test' ? 'true' : 'false');
+    testBtn.textContent = busyAction === 'test' ? 'Menguji...' : 'Tes Koneksi';
+  }
+}
+
+async function loadAntigravityStatus(profileOverride) {
+  const reqId = ++antigravityStatusReqSeq;
+  const profile = (profileOverride || getSelectedAntigravityProfile() || 'default').trim() || 'default';
+  const refreshBtn = document.getElementById('btnAntigravityRefreshStatus');
+  if (refreshBtn) refreshBtn.disabled = true;
+  setAntigravityStatusBadge('idle', 'Memeriksa...', '');
+  try {
+    const res = await fetch(`/api/antigravity/status?profile=${encodeURIComponent(profile)}`, {
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (reqId !== antigravityStatusReqSeq) return;
+    if (!res.ok) {
+      setAntigravityStatusBadge(
+        'error',
+        'Status gagal dimuat',
+        data.detail || 'Tidak dapat menghubungi endpoint status Antigravity.'
+      );
+      return;
+    }
+    renderAntigravityProfileItems(Array.isArray(data.profiles) ? data.profiles : ['default']);
+    if (!data.binary_found) {
+      setAntigravityStatusBadge(
+        'error',
+        'CLI tidak ditemukan',
+        data.error || 'Install Antigravity CLI atau isi Binary Path lalu simpan.'
+      );
+    } else if (data.authenticated_hint) {
+      setAntigravityStatusBadge(
+        'ready',
+        'Siap · Sesi tersedia',
+        `Profil "${data.active_profile || profile}" · Binary: ${data.binary_path || 'terdeteksi'}`
+      );
+    } else {
+      setAntigravityStatusBadge(
+        'warn',
+        'CLI ditemukan · Belum login',
+        `Profil "${data.active_profile || profile}" belum login. Klik Login dengan Google.${data.binary_path ? ' · Binary: ' + data.binary_path : ''}`
+      );
+    }
+  } catch (err) {
+    if (reqId !== antigravityStatusReqSeq) return;
+    setAntigravityStatusBadge(
+      'error',
+      'Status gagal dimuat',
+      'Tidak dapat menghubungi endpoint status Antigravity.'
+    );
+  } finally {
+    if (reqId === antigravityStatusReqSeq && refreshBtn) {
+      refreshBtn.disabled = false;
+    }
+  }
+}
+
+async function createAntigravityProfile() {
+  if (antigravityProfileCreating) return;
+  const input = document.getElementById('inputAntigravityNewProfile');
+  const addBtn = document.getElementById('btnAntigravityAddProfile');
+  const wrap = document.getElementById('wrapAntigravityNewProfile');
+  const name = (input?.value || '').trim();
+  if (!ANTIGRAVITY_PROFILE_RE.test(name)) {
+    triggerInputError(
+      'wrapAntigravityNewProfile',
+      'errAntigravityNewProfile',
+      'Gunakan 1-32 karakter: huruf kecil a-z, angka 0-9, _ atau -.'
+    );
+    return;
+  }
+  antigravityProfileCreating = true;
+  if (addBtn) {
+    addBtn.disabled = true;
+    addBtn.textContent = 'Menyimpan...';
+  }
+  try {
+    const res = await fetch('/api/antigravity/profiles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile: name }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      const errMsg = data.detail || 'Gagal membuat profil Antigravity.';
+      triggerInputError('wrapAntigravityNewProfile', 'errAntigravityNewProfile', errMsg);
+      setAntigravityActionStatus(`✗ ${errMsg}`, 'error');
+      return;
+    }
+    const created = data.profile || name;
+    const hidden = document.getElementById('selectAntigravityProfile');
+    if (hidden) hidden.value = created;
+    if (input) input.value = '';
+    if (wrap) {
+      wrap.classList.remove('is-error');
+      wrap.querySelector('.t-input')?.classList.remove('is-error');
+    }
+    renderAntigravityProfileItems(
+      Array.isArray(data.profiles) ? data.profiles : [...antigravityProfiles, created]
+    );
+    syncSettingsDirtyState();
+    setAntigravityActionStatus(
+      `✓ Profil '${created}' dibuat dan dipilih. Klik Save untuk menyimpan profil aktif.`,
+      'success'
+    );
+    loadAntigravityStatus(created);
+  } catch (err) {
+    const errMsg = 'Gagal menghubungi endpoint profil Antigravity.';
+    triggerInputError('wrapAntigravityNewProfile', 'errAntigravityNewProfile', errMsg);
+    setAntigravityActionStatus(`✗ ${errMsg}`, 'error');
+  } finally {
+    antigravityProfileCreating = false;
+    if (addBtn) {
+      addBtn.disabled = false;
+      addBtn.textContent = 'Tambah';
+    }
+  }
+}
+
+async function runAntigravityLogin() {
+  if (antigravityActionBusy) return;
+  const profile = getSelectedAntigravityProfile();
+  setAntigravityBusy('login');
+  setAntigravityActionStatus(
+    `Membuka login Google untuk profil '${profile}'... Selesaikan di browser.`,
+    'busy'
+  );
+  try {
+    const res = await fetch('/api/antigravity/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      const errMsg = data.detail || 'Login Antigravity gagal.';
+      setAntigravityActionStatus(`✗ ${errMsg}`, 'error');
+      showToast(errMsg, true);
+      return;
+    }
+    const msg = data.message || `Profil '${profile}' berhasil login.`;
+    setAntigravityActionStatus(`✓ ${msg}`, 'success');
+    showToast(data.message || 'Login Antigravity berhasil');
+    await loadAntigravityStatus(profile);
+  } catch (err) {
+    const errMsg = 'Tidak dapat menghubungi endpoint login Antigravity.';
+    setAntigravityActionStatus(`✗ ${errMsg}`, 'error');
+    showToast(errMsg, true);
+  } finally {
+    setAntigravityBusy(null);
+  }
+}
+
+async function testAntigravityConnection() {
+  if (antigravityActionBusy) return;
+  const profile = getSelectedAntigravityProfile();
+  const model = (document.getElementById('inputAntigravityModel')?.value || '').trim();
+  setAntigravityBusy('test');
+  setAntigravityActionStatus(`Menguji koneksi ACP untuk profil '${profile}'...`, 'busy');
+  try {
+    const res = await fetch('/api/antigravity/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile, model }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      const errMsg = data.detail || 'Tes koneksi Antigravity gagal.';
+      setAntigravityActionStatus(`✗ ${errMsg}`, 'error');
+      return;
+    }
+    setAntigravityActionStatus(
+      `✓ ${data.message || 'Koneksi Antigravity ACP berhasil.'}`,
+      'success'
+    );
+    loadAntigravityStatus(profile);
+  } catch (err) {
+    setAntigravityActionStatus('✗ Tidak dapat menghubungi endpoint tes Antigravity.', 'error');
+  } finally {
+    setAntigravityBusy(null);
+  }
+}
+
 document.addEventListener('click', (event) => {
   if (!(event.target instanceof Node)) return;
   Array.from(openMenus.keys()).forEach((menuId) => {
@@ -6874,6 +7173,7 @@ window.addEventListener('resize', () => {
 syncLlmProviderUI();
 syncTranscribeUI();
 syncClipLanguageUI();
+renderAntigravityProfileItems(antigravityProfiles);
 
 // While "Custom..." is active, the trigger should mirror what is typed.
 const customModelInput = document.getElementById('inputOpenaiModel');
@@ -6901,6 +7201,9 @@ function getSettingsSnapshot() {
     clip_language: document.getElementById('selectClipLanguage')?.value || 'id',
     openai_base_url: (document.getElementById('inputOpenaiBase')?.value || '').trim(),
     openai_model: (document.getElementById('inputOpenaiModel')?.value || '').trim(),
+    antigravity_bin: (document.getElementById('inputAntigravityBin')?.value || '').trim(),
+    antigravity_model: (document.getElementById('inputAntigravityModel')?.value || '').trim(),
+    antigravity_profile: (document.getElementById('selectAntigravityProfile')?.value || 'default').trim() || 'default',
   };
 }
 
@@ -6954,16 +7257,26 @@ function revertSettingsToSnapshot() {
       selectClipLanguage: savedSettingsSnapshot.clip_language,
       inputOpenaiBase: savedSettingsSnapshot.openai_base_url,
       inputOpenaiModel: savedSettingsSnapshot.openai_model,
+      inputAntigravityBin: savedSettingsSnapshot.antigravity_bin,
+      inputAntigravityModel: savedSettingsSnapshot.antigravity_model,
+      selectAntigravityProfile: savedSettingsSnapshot.antigravity_profile || 'default',
     };
     for (const [id, val] of Object.entries(fields)) {
       const el = document.getElementById(id);
       if (el) el.value = val ?? '';
     }
+    const newProfileEl = document.getElementById('inputAntigravityNewProfile');
+    if (newProfileEl) newProfileEl.value = '';
+    if (typeof setAntigravityActionStatus === 'function') setAntigravityActionStatus('');
     syncFreeFastModeUI();
     updateAiOptionsButtonsUI();
     if (typeof syncLlmProviderUI === 'function') syncLlmProviderUI();
     if (typeof syncTranscribeUI === 'function') syncTranscribeUI();
     if (typeof syncClipLanguageUI === 'function') syncClipLanguageUI();
+    if (typeof syncAntigravityProfileUI === 'function') syncAntigravityProfileUI();
+    if (savedSettingsSnapshot.llm_provider === 'antigravity' && typeof loadAntigravityStatus === 'function') {
+      loadAntigravityStatus(savedSettingsSnapshot.antigravity_profile || 'default');
+    }
     const hiddenModel = document.getElementById('selectOpenaiModel');
     if (hiddenModel) {
       const optionValues = Array.from(document.querySelectorAll('#openaiModelItems [data-value]'))
@@ -7036,7 +7349,7 @@ function captureSettingsSnapshot() {
   syncSettingsDirtyState();
 }
 
-['inputOpenaiBase', 'inputStorage'].forEach((id) => {
+['inputOpenaiBase', 'inputStorage', 'inputAntigravityBin', 'inputAntigravityModel'].forEach((id) => {
   const el = document.getElementById(id);
   if (!el) return;
   el.addEventListener('input', syncSettingsDirtyState);
@@ -7054,7 +7367,10 @@ async function loadSettingsData() {
       selectTranscribeProvider: data.transcribe_provider,
       selectClipLanguage: data.clip_language || 'id',
       inputOpenaiBase: data.openai_base_url,
-      inputOpenaiModel: data.openai_model
+      inputOpenaiModel: data.openai_model,
+      inputAntigravityBin: data.antigravity_bin ?? '',
+      inputAntigravityModel: data.antigravity_model ?? '',
+      selectAntigravityProfile: data.antigravity_profile || 'default',
     };
     freeFastModeEnabled = Boolean(data.free_fast_mode);
     preFreeFastDraft = null;
@@ -7082,6 +7398,12 @@ async function loadSettingsData() {
     if (typeof syncLlmProviderUI === 'function') syncLlmProviderUI();
     if (typeof syncTranscribeUI === 'function') syncTranscribeUI();
     if (typeof syncClipLanguageUI === 'function') syncClipLanguageUI();
+    const newAgProfileEl = document.getElementById('inputAntigravityNewProfile');
+    if (newAgProfileEl) newAgProfileEl.value = '';
+    if (typeof setAntigravityActionStatus === 'function') setAntigravityActionStatus('');
+    if (typeof renderAntigravityProfileItems === 'function') {
+      renderAntigravityProfileItems([data.antigravity_profile || 'default', ...antigravityProfiles]);
+    }
     // Secrets come back masked, never as the key itself. Show the hint as a
     // placeholder and leave the field empty, so saving cannot overwrite the key.
     const inputOpenai = document.getElementById('inputOpenai');
@@ -7126,6 +7448,9 @@ async function loadSettingsData() {
       currentStorageDir = data.storage_dir;
     }
     captureSettingsSnapshot();
+    if ((data.llm_provider || '').trim().toLowerCase() === 'antigravity' && typeof loadAntigravityStatus === 'function') {
+      loadAntigravityStatus(data.antigravity_profile || 'default');
+    }
     if (typeof updateVaultStatsUI === 'function') updateVaultStatsUI();
 
     // System status
@@ -7159,6 +7484,9 @@ async function saveSettings() {
     clip_language: nextClipLang,
     openai_base_url: document.getElementById('inputOpenaiBase')?.value.trim(),
     openai_model: document.getElementById('inputOpenaiModel')?.value.trim(),
+    antigravity_bin: (document.getElementById('inputAntigravityBin')?.value || '').trim(),
+    antigravity_model: (document.getElementById('inputAntigravityModel')?.value || '').trim(),
+    antigravity_profile: (document.getElementById('selectAntigravityProfile')?.value || 'default').trim() || 'default',
   };
 
   const toastSaveBtn = document.getElementById('btnToastSaveSettings');
@@ -7236,6 +7564,9 @@ async function saveSettings() {
     preFreeFastDraft = null;
     savedSettingsSnapshot = getSettingsSnapshot();
     dismissSettingsPromptToast();
+    if ((payload.llm_provider || '').trim().toLowerCase() === 'antigravity' && typeof loadAntigravityStatus === 'function') {
+      loadAntigravityStatus(payload.antigravity_profile);
+    }
 
     if (data.migrated && data.migrated.migrated_files > 0) {
       showToast(`Settings saved. ${data.migrated.migrated_files} files moved to the new folder.`);
@@ -12465,6 +12796,19 @@ document.addEventListener('DOMContentLoaded', () => {
           const llmEl = document.getElementById('selectLlmProvider');
           if (llmEl) llmEl.value = data.llm_provider || '';
           if (typeof syncLlmProviderUI === 'function') syncLlmProviderUI();
+        }
+        if (data.antigravity_bin !== undefined) {
+          const agBinEl = document.getElementById('inputAntigravityBin');
+          if (agBinEl) agBinEl.value = data.antigravity_bin || '';
+        }
+        if (data.antigravity_model !== undefined) {
+          const agModelEl = document.getElementById('inputAntigravityModel');
+          if (agModelEl) agModelEl.value = data.antigravity_model || '';
+        }
+        if (data.antigravity_profile !== undefined) {
+          const agProfileEl = document.getElementById('selectAntigravityProfile');
+          if (agProfileEl) agProfileEl.value = data.antigravity_profile || 'default';
+          if (typeof syncAntigravityProfileUI === 'function') syncAntigravityProfileUI();
         }
         if (data.transcribe_provider !== undefined) {
           const txEl = document.getElementById('selectTranscribeProvider');

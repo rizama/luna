@@ -1925,6 +1925,12 @@
                             <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                           </button>
 
+                          <button type="button" role="option" data-value="antigravity" data-label="Antigravity (ACP)" onclick="setLlmProvider('antigravity')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>Antigravity (ACP)</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
                           <button type="button" role="option" data-value="local" data-label="Local (No API Key)" onclick="setLlmProvider('local')"
                             class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
                             <span>Local (No API Key)</span>
@@ -2076,6 +2082,110 @@
                     <span class="luna-setting-control-aside" aria-hidden="true"></span>
                   </div>
                 </div>
+              </div>
+            </div>
+
+            <!-- Antigravity (ACP) Compact Panel -->
+            <div id="antigravityPanel" class="hidden mt-3 rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 py-3">
+              <div class="flex items-start justify-between gap-3 pb-2.5 border-b border-white/[0.06]">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-xs font-semibold text-white">Antigravity (ACP)</span>
+                    <span id="antigravityStatusBadge"
+                      class="inline-flex items-center rounded-full border border-white/[0.12] bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-zinc-400">Memeriksa...</span>
+                  </div>
+                  <p id="antigravityStatusDetail" class="mt-1 text-[11px] text-zinc-400 break-all"></p>
+                </div>
+                <button type="button" id="btnAntigravityRefreshStatus" onclick="loadAntigravityStatus()"
+                  class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1 font-sans cursor-pointer disabled:opacity-50 shrink-0">
+                  <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                  <span>Cek ulang</span>
+                </button>
+              </div>
+
+              <div class="luna-settings-rows mt-1">
+                <div class="luna-setting-row">
+                  <div class="luna-setting-row-left">
+                    <div class="luna-setting-label-row">
+                      <label class="luna-setting-label" for="antigravityProfileTrigger">Profil Manual</label>
+                    </div>
+                    <p class="luna-setting-row-sub">Pilih profil akun secara manual (tanpa rotasi otomatis).</p>
+                  </div>
+                  <div class="luna-setting-row-control">
+                    <div class="relative" id="antigravityProfileMenuWrap">
+                      <input type="hidden" id="selectAntigravityProfile" value="default">
+                      <button type="button" id="antigravityProfileTrigger" onclick="toggleMenu('antigravityProfileTrigger', 'antigravityProfileMenu')"
+                        aria-haspopup="listbox" aria-expanded="false" aria-controls="antigravityProfileMenu"
+                        class="t-input w-full px-3 text-xs text-white text-left cursor-pointer">
+                        <span id="antigravityProfileTriggerLabel" class="font-mono flex-1 min-w-0 truncate">default</span>
+                        <svg class="ml-auto w-3.5 h-3.5 text-zinc-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                      </button>
+
+                      <div id="antigravityProfileMenu" role="listbox" aria-label="Profil manual Antigravity"
+                        class="hidden fixed z-[140] rounded-xl border border-white/[0.08] bg-[#171717] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] max-h-[280px] overflow-y-auto">
+                        <div class="relative z-[2] px-2.5 py-1.5 text-[11px] font-sans text-zinc-500">Profil</div>
+                        <div id="antigravityProfileItems"></div>
+                      </div>
+                    </div>
+                    <div class="mt-2 flex items-start gap-2">
+                      <div class="t-input-wrap flex-1 min-w-0" id="wrapAntigravityNewProfile">
+                        <div class="t-input">
+                          <input type="text" id="inputAntigravityNewProfile" value="" maxlength="32" autocomplete="off" spellcheck="false"
+                            placeholder="Tambah profil ([a-z0-9_-])" aria-label="Nama profil baru Antigravity"
+                            onkeydown="if (event.key === 'Enter') { event.preventDefault(); createAntigravityProfile(); }"
+                            class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 outline-none" />
+                        </div>
+                        <p class="t-error-msg" id="errAntigravityNewProfile">Gunakan 1-32 karakter: huruf kecil a-z, angka 0-9, _ atau -.</p>
+                      </div>
+                      <button type="button" id="btnAntigravityAddProfile" onclick="createAntigravityProfile()"
+                        class="pill-btn pill-btn-charcoal text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0 mt-1">Tambah</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="luna-setting-row">
+                  <div class="luna-setting-row-left">
+                    <div class="luna-setting-label-row">
+                      <label class="luna-setting-label" for="inputAntigravityBin">Binary Path (opsional)</label>
+                    </div>
+                    <p class="luna-setting-row-sub">Kosongkan untuk deteksi otomatis (<code class="font-mono">agy</code> / <code class="font-mono">antigravity</code>). Simpan perubahan agar path baru dipakai.</p>
+                  </div>
+                  <div class="luna-setting-row-control">
+                    <div class="t-input-wrap">
+                      <div class="t-input">
+                        <input type="text" id="inputAntigravityBin" value="" autocomplete="off" spellcheck="false"
+                          placeholder="Otomatis dari PATH (agy / antigravity)"
+                          class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 outline-none" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="luna-setting-row">
+                  <div class="luna-setting-row-left">
+                    <div class="luna-setting-label-row">
+                      <label class="luna-setting-label" for="inputAntigravityModel">Model (opsional)</label>
+                    </div>
+                    <p class="luna-setting-row-sub">Kosongkan untuk memakai model bawaan Antigravity.</p>
+                  </div>
+                  <div class="luna-setting-row-control">
+                    <div class="t-input-wrap">
+                      <div class="t-input">
+                        <input type="text" id="inputAntigravityModel" value="" autocomplete="off" spellcheck="false"
+                          placeholder="Bawaan Antigravity"
+                          class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 outline-none" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="mt-3 pt-3 border-t border-white/[0.06] flex flex-wrap items-center gap-2">
+                <button type="button" id="btnAntigravityLogin" onclick="runAntigravityLogin()"
+                  class="pill-btn pill-btn-primary text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed gap-1.5">Login dengan Google</button>
+                <button type="button" id="btnAntigravityTest" onclick="testAntigravityConnection()"
+                  class="pill-btn pill-btn-charcoal text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed gap-1.5">Tes Koneksi</button>
+                <span id="antigravityActionStatus" class="luna-setting-status-line w-full font-mono text-zinc-400" role="status" aria-live="polite"></span>
               </div>
             </div>
 
