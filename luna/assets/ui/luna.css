@@ -6159,6 +6159,17 @@ html[data-theme="light"] body {
   color: #171717 !important;
 }
 
+/* Light canvas: keep blocked/selected text readable instead of white-on-white */
+html[data-theme="light"] ::selection {
+  background-color: rgba(23, 23, 23, 0.16);
+  color: #171717;
+}
+
+html[data-theme="light"] ::-moz-selection {
+  background-color: rgba(23, 23, 23, 0.16);
+  color: #171717;
+}
+
 html[data-theme="light"] #studioBackgroundContainer,
 html[data-theme="light"] #studioBgCssLayer {
   background: #f5f5f5 !important;
