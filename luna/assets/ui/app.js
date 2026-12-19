@@ -1326,11 +1326,172 @@ function syncHeroModeUI() {
     const defaultSub = currentPlatform === 'youtube' ? currentYtSub : (currentPlatform === 'instagram' ? currentIgSub : currentTtSub);
     selectSubFeature(defaultSub, false);
   }
+  syncLocalUploadUi();
   syncHeroVerticalCenterState();
   if (window.lucide && document.querySelector('[data-lucide]')) {
     window.lucide.createIcons();
   }
 }
+
+const LOCAL_VIDEO_ALLOWED_EXTS = ['.mp4', '.mov', '.mkv', '.webm'];
+const LOCAL_VIDEO_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+let selectedLocalVideo = null;
+let localVideoUploadInFlight = false;
+
+function isLocalUploadSupportedForCurrentMode() {
+  if (currentMainTab === 'clipper') return true;
+  if (currentPlatform !== 'youtube') return false;
+  return currentYtSub === 'type_yt_video' || currentYtSub === 'type_yt_clip';
+}
+
+function formatShortDuration(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+function syncLocalUploadUi() {
+  const supported = isLocalUploadSupportedForCurrentMode();
+  const triggerBtn = document.getElementById('uploadVideoTriggerBtn');
+  const chip = document.getElementById('localVideoChip');
+  const chipLabel = document.getElementById('localVideoChipLabel');
+  const heroIcon = document.getElementById('heroInputIcon');
+  const hasFile = Boolean(selectedLocalVideo && supported);
+
+  if (triggerBtn) {
+    triggerBtn.classList.toggle('hidden', !supported);
+    triggerBtn.disabled = localVideoUploadInFlight;
+  }
+  if (!supported && selectedLocalVideo && !localVideoUploadInFlight) {
+    selectedLocalVideo = null;
+    const fileInput = document.getElementById('localVideoFileInput');
+    if (fileInput) fileInput.value = '';
+  }
+  if (mainUrlInput) {
+    mainUrlInput.classList.toggle('hidden', hasFile);
+  }
+  if (chip && chipLabel) {
+    chip.classList.toggle('hidden', !hasFile);
+    if (hasFile) {
+      const durText = selectedLocalVideo.duration > 0 ? ` (${formatShortDuration(selectedLocalVideo.duration)})` : '';
+      chipLabel.textContent = `${selectedLocalVideo.filename}${durText}`;
+    } else {
+      chipLabel.textContent = '';
+    }
+  }
+  if (heroIcon) {
+    heroIcon.setAttribute('data-lucide', hasFile ? 'film' : 'link-2');
+  }
+}
+
+function triggerLocalVideoPicker() {
+  if (!isLocalUploadSupportedForCurrentMode() || localVideoUploadInFlight) return;
+  const input = document.getElementById('localVideoFileInput');
+  if (input) input.click();
+}
+
+function clearLocalVideoSelection() {
+  if (localVideoUploadInFlight) return;
+  selectedLocalVideo = null;
+  const input = document.getElementById('localVideoFileInput');
+  if (input) input.value = '';
+  syncLocalUploadUi();
+  if (window.lucide) window.lucide.createIcons();
+}
+
+function handleLocalVideoFileSelect(event) {
+  const file = event?.target?.files?.[0];
+  if (file) uploadLocalVideoFile(file);
+}
+
+function uploadLocalVideoFile(file) {
+  if (!file || localVideoUploadInFlight) return;
+  const lower = (file.name || '').toLowerCase();
+  if (!LOCAL_VIDEO_ALLOWED_EXTS.some(ext => lower.endsWith(ext))) {
+    showNoticeModal('Unsupported file format', 'Choose an MP4, MOV, MKV, or WebM video file.');
+    return;
+  }
+  if (file.size > LOCAL_VIDEO_MAX_BYTES) {
+    showNoticeModal('File too large', 'Local video upload limit is 2 GB.');
+    return;
+  }
+
+  localVideoUploadInFlight = true;
+  const btnLabel = document.getElementById('uploadVideoBtnLabel');
+  const origLabel = btnLabel ? btnLabel.textContent : 'Upload';
+  if (btnLabel) btnLabel.textContent = '0%';
+  syncLocalUploadUi();
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', `/api/upload-video?filename=${encodeURIComponent(file.name)}`);
+  xhr.upload.onprogress = (ev) => {
+    if (ev.lengthComputable && btnLabel) {
+      const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+      btnLabel.textContent = `${pct}%`;
+    }
+  };
+  xhr.onload = () => {
+    localVideoUploadInFlight = false;
+    if (btnLabel) btnLabel.textContent = origLabel;
+    if (xhr.status >= 200 && xhr.status < 300) {
+      try {
+        const data = JSON.parse(xhr.responseText);
+        selectedLocalVideo = {
+          uploadId: data.upload_id,
+          filename: data.filename || file.name,
+          sizeBytes: data.size_bytes || file.size,
+          duration: Number(data.duration || 0),
+          width: Number(data.width || 0),
+          height: Number(data.height || 0),
+        };
+        const titleKey = `local://${selectedLocalVideo.uploadId}`;
+        const baseTitle = selectedLocalVideo.filename.replace(/\.[^.]+$/, '') || 'Uploaded Video';
+        latestVideoTitle = { url: titleKey, title: baseTitle };
+        latestVideoDurationSec = { url: titleKey, duration: selectedLocalVideo.duration };
+        syncLocalUploadUi();
+        if (window.lucide) window.lucide.createIcons();
+        return;
+      } catch (_) {}
+    }
+    let detail = 'Failed to upload video.';
+    try {
+      const err = JSON.parse(xhr.responseText);
+      if (err && err.detail) detail = err.detail;
+    } catch (_) {}
+    showNoticeModal('Upload failed', detail);
+    clearLocalVideoSelection();
+  };
+  xhr.onerror = () => {
+    localVideoUploadInFlight = false;
+    if (btnLabel) btnLabel.textContent = origLabel;
+    syncLocalUploadUi();
+    showNoticeModal('Upload failed', 'Could not upload the selected video file.');
+  };
+  xhr.send(file);
+}
+
+(function bindHeroVideoDrop() {
+  const capsule = document.getElementById('heroInputCapsule');
+  if (!capsule) return;
+  capsule.addEventListener('dragover', (e) => {
+    if (!isLocalUploadSupportedForCurrentMode() || !e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    capsule.classList.add('ring-2', 'ring-white/30');
+  });
+  capsule.addEventListener('dragleave', () => {
+    capsule.classList.remove('ring-2', 'ring-white/30');
+  });
+  capsule.addEventListener('drop', (e) => {
+    capsule.classList.remove('ring-2', 'ring-white/30');
+    if (!isLocalUploadSupportedForCurrentMode()) return;
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      e.preventDefault();
+      uploadLocalVideoFile(file);
+    }
+  });
+})();
 
 const mainUrlInput = document.getElementById('mainUrlInput');
 const mainBtnText = document.getElementById('mainBtnText');
@@ -2087,6 +2248,7 @@ function selectSubFeature(subId, closeMenu = true) {
   if (mainBtnText) {
     mainBtnText.innerText = feat.btnText;
   }
+  syncLocalUploadUi();
 
   // Highlight in sub-feature menu
   document.querySelectorAll('.sub-menu-item').forEach(item => {
@@ -3795,57 +3957,65 @@ async function checkAiClipApiKeysBeforeGenerate() {
 }
 
 async function triggerAction() {
+  if (localVideoUploadInFlight) {
+    showNoticeModal('Upload in progress', 'Wait for the video upload to finish before starting.');
+    return;
+  }
   const activeTabKey = currentMainTab === 'clipper' ? 'clipper' : 'studio';
   const tabSt = heroTabStates[activeTabKey];
   if ((tabSt && tabSt.jobId && tabSt.jobStatus === 'running') || isProcessStarting) {
     showNoticeModal('A job is in progress', 'A job is already running in this tab. Wait for it to finish or cancel it before starting a new one.');
     return;
   }
+  const hasLocalVideo = Boolean(selectedLocalVideo && isLocalUploadSupportedForCurrentMode());
   const url = mainUrlInput.value.trim();
-  if (!url) {
-    mainUrlInput.focus();
-    mainUrlInput.classList.add('ring-2', 'ring-red-500/60');
-    setTimeout(() => mainUrlInput.classList.remove('ring-2', 'ring-red-500/60'), 1500);
-    const emptyMsg = currentMainTab === 'clipper'
-      ? 'Enter a YouTube video URL.'
-      : 'Enter a YouTube, Instagram, or TikTok video URL.';
-    showNoticeModal('URL is required', emptyMsg);
-    return;
-  }
-
-  if (!isValidMediaUrl(url)) {
-    mainUrlInput.focus();
-    mainUrlInput.classList.add('ring-2', 'ring-red-500/60');
-    setTimeout(() => mainUrlInput.classList.remove('ring-2', 'ring-red-500/60'), 1500);
-    const invalidMsg = currentMainTab === 'clipper'
-      ? 'The YouTube URL is invalid or incomplete. Make sure it starts with https:// and points to youtube.com or youtu.be.'
-      : 'The video URL is invalid or incomplete. Make sure it starts with https:// and belongs to a supported platform.';
-    showNoticeModal('Invalid URL', invalidMsg);
-    return;
-  }
-
-  if (currentMainTab === 'clipper') {
-    let isYtHost = false;
-    try {
-      const host = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
-      isYtHost = host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be' || host.endsWith('.youtu.be');
-    } catch (_) {}
-    if (!isYtHost) {
+  if (!hasLocalVideo) {
+    if (!url) {
       mainUrlInput.focus();
       mainUrlInput.classList.add('ring-2', 'ring-red-500/60');
       setTimeout(() => mainUrlInput.classList.remove('ring-2', 'ring-red-500/60'), 1500);
-      showNoticeModal('YouTube URL required', 'AI Clipper supports YouTube video URLs only. Switch to Studio to download Instagram or TikTok links.');
+      const emptyMsg = currentMainTab === 'clipper'
+        ? 'Enter a YouTube video URL or upload a local video.'
+        : 'Enter a YouTube, Instagram, or TikTok video URL.';
+      showNoticeModal('URL is required', emptyMsg);
       return;
+    }
+
+    if (!isValidMediaUrl(url)) {
+      mainUrlInput.focus();
+      mainUrlInput.classList.add('ring-2', 'ring-red-500/60');
+      setTimeout(() => mainUrlInput.classList.remove('ring-2', 'ring-red-500/60'), 1500);
+      const invalidMsg = currentMainTab === 'clipper'
+        ? 'The YouTube URL is invalid or incomplete. Make sure it starts with https:// and points to youtube.com or youtu.be.'
+        : 'The video URL is invalid or incomplete. Make sure it starts with https:// and belongs to a supported platform.';
+      showNoticeModal('Invalid URL', invalidMsg);
+      return;
+    }
+
+    if (currentMainTab === 'clipper') {
+      let isYtHost = false;
+      try {
+        const host = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+        isYtHost = host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be' || host.endsWith('.youtu.be');
+      } catch (_) {}
+      if (!isYtHost) {
+        mainUrlInput.focus();
+        mainUrlInput.classList.add('ring-2', 'ring-red-500/60');
+        setTimeout(() => mainUrlInput.classList.remove('ring-2', 'ring-red-500/60'), 1500);
+        showNoticeModal('YouTube URL required', 'AI Clipper supports YouTube video URLs only. Switch to Studio to download Instagram or TikTok links.');
+        return;
+      }
     }
   }
 
   const action = resolveCurrentAction();
+  const durationKey = hasLocalVideo ? `local://${selectedLocalVideo.uploadId}` : url;
 
   if (isAiClipAction(action)) {
     if (aiDurationMode === 'custom') {
       syncAiCustomDurationInputs(true);
     }
-    if (selectedClipCount > 10 && latestVideoDurationSec.url === url && latestVideoDurationSec.duration > 0 && latestVideoDurationSec.duration <= 1800) {
+    if (selectedClipCount > 10 && latestVideoDurationSec.url === durationKey && latestVideoDurationSec.duration > 0 && latestVideoDurationSec.duration <= 1800) {
       const mins = Math.floor(latestVideoDurationSec.duration / 60);
       const secs = Math.round(latestVideoDurationSec.duration % 60);
       showNoticeModal(
@@ -4279,8 +4449,10 @@ async function openWorkspaceModal(action) {
     populateExistingWorkspacesSelect(null, action);
     const nextNumStr = String(nextNum).padStart(2, '0');
     if (wsInput) {
-      const currentUrl = mainUrlInput.value.trim();
-      const rawDefault = latestVideoTitle.url === currentUrl ? latestVideoTitle.title : `Workspace ${nextNumStr}`;
+      const currentKey = (selectedLocalVideo && isLocalUploadSupportedForCurrentMode())
+        ? `local://${selectedLocalVideo.uploadId}`
+        : mainUrlInput.value.trim();
+      const rawDefault = latestVideoTitle.url === currentKey ? latestVideoTitle.title : `Workspace ${nextNumStr}`;
       wsInput.value = suggestUniqueWorkspaceName(rawDefault, action);
     }
     setWorkspaceMode('new');
@@ -4334,15 +4506,31 @@ async function executeActualProcess(workspaceName, workspaceMode = 'new') {
   isProcessStarting = true;
 
   try {
+    const hasLocalVideo = Boolean(selectedLocalVideo && isLocalUploadSupportedForCurrentMode());
     const url = mainUrlInput.value.trim();
-    if (!url || !isValidMediaUrl(url)) {
+    if (!hasLocalVideo && (!url || !isValidMediaUrl(url))) {
       showNoticeModal('Invalid URL', 'The video URL is invalid or incomplete. Make sure it starts with https:// and belongs to a supported platform.');
       return;
     }
 
     const action = resolveCurrentAction();
 
-    if (action === 'type_yt_ai_clip') {
+    if (action === 'type_yt_ai_clip' && hasLocalVideo) {
+      const activeTxProvider = String(
+        savedSettingsSnapshot?.transcribe_provider
+        || document.getElementById('selectTranscribeProvider')?.value
+        || ''
+      ).trim().toLowerCase();
+      if (freeFastModeEnabled || activeTxProvider === 'youtube') {
+        showNoticeModal(
+          'Transcription provider required',
+          freeFastModeEnabled
+            ? 'Uploaded local videos have no YouTube captions. Turn off Free & Fast Mode or switch Transcription provider in Settings to transcribe audio.'
+            : 'Uploaded local videos have no YouTube captions. Switch Transcription provider in Settings to Auto, Local Whisper, or a cloud speech-to-text provider.'
+        );
+        return;
+      }
+    } else if (action === 'type_yt_ai_clip') {
       const origBtnText = mainBtnText ? mainBtnText.innerText : mainActionBtn.textContent;
       mainActionBtn.disabled = true;
       setMainActionLabel('Checking transcript...');
@@ -4411,7 +4599,8 @@ async function executeActualProcess(workspaceName, workspaceMode = 'new') {
     const tabSt = heroTabStates[jobTabKey];
     const focusPromptVal = (aiFocusPromptText || '').trim();
     const payload = {
-      url: url,
+      url: hasLocalVideo ? '' : url,
+      local_video_id: hasLocalVideo ? selectedLocalVideo.uploadId : undefined,
       action: action,
       workspace_name: workspaceName,
       workspace_mode: workspaceMode === 'existing' ? 'existing' : 'new',

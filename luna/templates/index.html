@@ -299,10 +299,25 @@
       <!-- Link input bar with integrated platform selector -->
       <div class="max-w-2xl mx-auto mb-2.5 w-full relative z-40">
         <div id="heroInputCapsule" class="hero-capsule rounded-full min-h-[42px] sm:min-h-[48px] pl-4 pr-1.5 py-1.5 sm:pl-[18px] sm:pr-2 sm:py-2 flex items-center gap-2.5 sm:gap-3">
-          <i data-lucide="link-2" class="w-4 h-4 text-zinc-400 flex-shrink-0 ml-0.5"></i>
+          <i data-lucide="link-2" class="w-4 h-4 text-zinc-400 flex-shrink-0 ml-0.5" id="heroInputIcon"></i>
+          <input type="file" id="localVideoFileInput" accept=".mp4,.mov,.mkv,.webm,video/mp4,video/quicktime,video/x-matroska,video/webm" class="hidden" onchange="handleLocalVideoFileSelect(event)" />
           <input type="url" inputmode="url" name="luna_media_url" id="mainUrlInput" placeholder="Paste a YouTube link"
             autocomplete="off" data-lpignore="true" data-1p-ignore="true" spellcheck="false"
             class="w-full h-7 sm:h-[30px] bg-transparent text-white placeholder-zinc-500 text-xs sm:text-[14px] font-sans focus:outline-none" />
+          <div id="localVideoChip" class="hidden w-full h-7 sm:h-[30px] flex items-center justify-between gap-2 px-2.5 rounded-full bg-white/[0.08] border border-white/[0.14] text-xs text-white min-w-0">
+            <span id="localVideoChipLabel" class="truncate font-medium"></span>
+            <button type="button" onclick="clearLocalVideoSelection()" aria-label="Remove uploaded video"
+              class="text-zinc-400 hover:text-white flex-shrink-0 cursor-pointer p-0.5">
+              <i data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+          </div>
+
+          <button type="button" id="uploadVideoTriggerBtn" onclick="triggerLocalVideoPicker()"
+            title="Upload local video (MP4, MOV, MKV, WebM up to 2 GB)"
+            class="h-7 sm:h-[30px] px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.14] text-[11px] sm:text-[12px] font-sans font-medium text-zinc-200 flex items-center gap-1.5 flex-shrink-0 cursor-pointer transition-colors duration-150">
+            <i data-lucide="upload" class="w-3.5 h-3.5 text-zinc-300 flex-shrink-0"></i>
+            <span id="uploadVideoBtnLabel" class="hidden sm:inline">Upload</span>
+          </button>
 
           <!-- Integrated Platform Selector Dropdown (Rounded Pill) -->
           <div id="platformSelectorWrap" class="relative flex-shrink-0">

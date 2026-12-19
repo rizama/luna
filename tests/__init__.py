@@ -1,7 +1,11 @@
 import os
 
 # TestClient sends Host: testserver, which the host allowlist would reject.
-os.environ.setdefault("LUNA_ALLOWED_HOSTS", "testserver")
+# install.sh copies .env.example, whose empty LUNA_ALLOWED_HOSTS= is already set
+# when this module loads, so append rather than setdefault.
+os.environ["LUNA_ALLOWED_HOSTS"] = ",".join(
+    filter(None, [os.environ.get("LUNA_ALLOWED_HOSTS", ""), "testserver"])
+)
 
 
 def page_source(client):
