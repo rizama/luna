@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # This file is part of Luna. See LICENSE and NOTICE at the repository root.
 #
-# P0 Analyze-Only, pre-render curation and export concepts are adapted from
+# P0/P1 Analyze-Only, pre-render curation, custom range, manual transcript,
+# export, and manual merge concepts are adapted from
 # galihjuansaputra/cheat-clip-pro (https://github.com/galihjuansaputra/cheat-clip-pro),
 # licensed under the MIT License:
 #
@@ -34,12 +35,19 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import threading
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from .clipper import _get_encoder_flags, _run_ffmpeg, crop_highlights_local
+from .caption_parser import parse_transcript
+from .clipper import (
+    _get_encoder_flags,
+    _probe_has_audio,
+    _run_ffmpeg,
+    crop_highlights_local,
+)
 from .config import clip_language, free_fast_mode, normalize_clip_language, transcribe_provider
 from .downloader import (
     _extract_youtube_video_id,
@@ -55,12 +63,19 @@ from .transcriber import (
 )
 
 ANALYSES_DIRNAME = "_analyses"
+TRANSCRIPTS_DIRNAME = "_transcripts"
 ANALYSIS_ID_RE = re.compile(r"^[0-9a-f]{8,32}$")
+TRANSCRIPT_ID_RE = re.compile(r"^[0-9a-f]{8,32}$")
 CLIP_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 RAW_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,160}$")
 MAX_TRIM_DELTA_S = 120.0
 MIN_CLIP_DURATION_S = 1.0
 ALLOWED_ASPECT_RATIOS = frozenset({"9:16", "3:4", "1:1", "16:9", "original"})
+ALLOWED_RENDER_MODES = frozenset({"individual", "merged"})
+MIN_ANALYSIS_RANGE_S = 15.0
+MIN_MERGED_CLIPS = 2
+MAX_MERGED_CLIPS = 15
+MAX_MERGED_DURATION_S = 1800.0
 ALLOWED_EXPORT_FORMATS = frozenset({"timestamps", "markdown", "json", "srt"})
 ALLOWED_EXPORT_SCOPES = frozenset({"all", "marked"})
 ALLOWED_TS_STYLES = frozenset({"only", "with_title", "youtube_chapters"})
@@ -143,6 +158,141 @@ def raw_dir_path(analysis_id: str) -> str:
     return path
 
 
+def _transcripts_root() -> str:
+    return os.path.join(_analyses_root(), TRANSCRIPTS_DIRNAME)
+
+
+def normalize_transcript_id(transcript_id: str) -> str:
+    value = str(transcript_id or "").strip().lower()
+    if not TRANSCRIPT_ID_RE.fullmatch(value):
+        raise AnalysisValidationError("Invalid transcript ID.")
+    return value
+
+
+def transcript_file_path(transcript_id: str) -> str:
+    tid = normalize_transcript_id(transcript_id)
+    root = _transcripts_root()
+    path = os.path.join(root, f"{tid}.json")
+    if not _is_inside(path, root):
+        raise AnalysisValidationError("Invalid transcript path.")
+    return path
+
+
+def _new_transcript_id() -> str:
+    root = _transcripts_root()
+    for _ in range(10):
+        tid = uuid.uuid4().hex[:12]
+        if not os.path.exists(os.path.join(root, f"{tid}.json")):
+            return tid
+    return uuid.uuid4().hex[:16]
+
+
+def upload_transcript(filename: str, data: bytes) -> Dict[str, Any]:
+    parsed = parse_transcript(data, filename)
+    tid = _new_transcript_id()
+    record = {
+        "transcript_id": tid,
+        "filename": parsed["filename"],
+        "format": parsed["format"],
+        "duration": parsed["duration"],
+        "segments": parsed["segments"],
+        "created_at": _now_iso(),
+    }
+    path = transcript_file_path(tid)
+    try:
+        _atomic_write_json(path, record)
+    except Exception:
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        raise
+    preview = [
+        {"start": seg["start"], "end": seg["end"], "text": seg["text"]}
+        for seg in parsed["segments"][:3]
+    ]
+    return {
+        "transcript_id": tid,
+        "filename": parsed["filename"],
+        "format": parsed["format"],
+        "segment_count": parsed["segment_count"],
+        "duration": parsed["duration"],
+        "preview": preview,
+    }
+
+
+def load_staged_transcript(transcript_id: str) -> Dict[str, Any]:
+    path = transcript_file_path(transcript_id)
+    if not os.path.isfile(path):
+        raise AnalysisNotFoundError("Uploaded transcript not found. Please upload it again.")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise AnalysisValidationError("Stored transcript could not be read.") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("segments"), list) or not data["segments"]:
+        raise AnalysisValidationError("Stored transcript is invalid.")
+    return data
+
+
+def delete_staged_transcript(transcript_id: str) -> None:
+    path = transcript_file_path(transcript_id)
+    if not os.path.isfile(path):
+        raise AnalysisNotFoundError("Uploaded transcript not found.")
+    try:
+        os.remove(path)
+    except OSError as exc:
+        raise RuntimeError(f"Could not delete transcript: {exc}") from exc
+
+
+def _parse_range_value(value: Any, field: str) -> Optional[float]:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise AnalysisValidationError(f"{field} must be a number of seconds or MM:SS / HH:MM:SS.")
+    if isinstance(value, (int, float)):
+        num = float(value)
+    elif isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        if ":" in raw:
+            parts = [part.strip() for part in raw.split(":")]
+            if len(parts) not in (2, 3) or any(not part for part in parts):
+                raise AnalysisValidationError(f"{field} must use MM:SS or HH:MM:SS.")
+            if any(part.startswith("-") for part in parts):
+                raise AnalysisValidationError(f"{field} must not be negative.")
+            try:
+                if len(parts) == 2:
+                    hours = 0
+                    minutes = int(parts[0])
+                    seconds = float(parts[1])
+                else:
+                    hours = int(parts[0])
+                    minutes = int(parts[1])
+                    seconds = float(parts[2])
+            except ValueError as exc:
+                raise AnalysisValidationError(f"{field} must use MM:SS or HH:MM:SS.") from exc
+            if hours < 0 or minutes < 0 or seconds < 0:
+                raise AnalysisValidationError(f"{field} must not be negative.")
+            if len(parts) == 3 and minutes >= 60:
+                raise AnalysisValidationError(f"{field} minutes must be less than 60.")
+            if seconds >= 60:
+                raise AnalysisValidationError(f"{field} seconds must be less than 60.")
+            num = hours * 3600.0 + minutes * 60.0 + seconds
+        else:
+            try:
+                num = float(raw)
+            except ValueError as exc:
+                raise AnalysisValidationError(f"{field} must be a number of seconds or MM:SS / HH:MM:SS.") from exc
+    else:
+        raise AnalysisValidationError(f"{field} must be a number of seconds or MM:SS / HH:MM:SS.")
+    if not math.isfinite(num):
+        raise AnalysisValidationError(f"{field} must be a finite number.")
+    return num
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -175,9 +325,13 @@ def load_analysis(analysis_id: str) -> Dict[str, Any]:
     if not os.path.isfile(path):
         raise AnalysisNotFoundError("Analysis not found.")
     try:
-        return _read_analysis_file(path)
+        data = _read_analysis_file(path)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         raise AnalysisValidationError(f"Could not read analysis: {exc}") from exc
+    data.setdefault("analysis_range", None)
+    if not data.get("transcript_source"):
+        data["transcript_source"] = "youtube" if data.get("source_type") == "youtube" else "whisper"
+    return data
 
 
 def save_analysis(analysis: Dict[str, Any], analysis_id: Optional[str] = None) -> str:
@@ -342,6 +496,9 @@ def _build_analysis_payload(
     transcript: List[Dict[str, Any]],
     highlights: List[Dict[str, Any]],
     num_clips: int,
+    analysis_range: Optional[Dict[str, float]] = None,
+    transcript_source: Optional[str] = None,
+    clip_bounds: Optional[Tuple[float, float]] = None,
     created_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     clips: List[Dict[str, Any]] = []
@@ -355,9 +512,15 @@ def _build_analysis_payload(
             continue
         if not (math.isfinite(start) and math.isfinite(end)):
             continue
+        if clip_bounds is not None:
+            bound_start, bound_end = clip_bounds
+            start = max(start, float(bound_start))
+            end = min(end, float(bound_end))
         if duration > 0:
             end = min(end, duration)
         if end <= start:
+            continue
+        if clip_bounds is not None and end - start < MIN_CLIP_DURATION_S - 1e-9:
             continue
         start = round(start, 3)
         end = round(end, 3)
@@ -374,7 +537,7 @@ def _build_analysis_payload(
             hook = start
         hook = max(start, min(end, hook))
         clips.append({
-            "clip_id": f"clip_{idx + 1}",
+            "clip_id": f"clip_{len(clips) + 1}",
             "title": title,
             "start": start,
             "end": end,
@@ -399,6 +562,8 @@ def _build_analysis_payload(
         "video_title": video_title or "Video",
         "channel": channel or "",
         "duration": round(float(duration or 0.0), 3),
+        "analysis_range": analysis_range,
+        "transcript_source": transcript_source or ("youtube" if source_type == "youtube" else "whisper"),
         "video_summary": _build_video_summary(video_title, duration, clips, transcript),
         "heatmap": heatmap,
         "transcript": transcript,
@@ -444,6 +609,9 @@ def create_analysis_job(
     num_clips: int = 5,
     clip_language_value: Optional[str] = None,
     zero_api: Optional[bool] = None,
+    range_start: Any = None,
+    range_end: Any = None,
+    custom_transcript_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     app_mod = _app_module()
     clean_url = str(url or "").strip()
@@ -459,9 +627,26 @@ def create_analysis_job(
         if lang is None:
             raise AnalysisValidationError("clip_language must be 'id' or 'en'.")
 
+    parsed_start = _parse_range_value(range_start, "range_start")
+    parsed_end = _parse_range_value(range_end, "range_end")
+    if parsed_start is not None and parsed_start < 0:
+        raise AnalysisValidationError("range_start must not be negative.")
+    if parsed_end is not None and parsed_end <= 0:
+        raise AnalysisValidationError("range_end must be greater than 0.")
+    if parsed_start is not None and parsed_end is not None:
+        if parsed_end <= parsed_start:
+            raise AnalysisValidationError("range_end must be greater than range_start.")
+        if parsed_end - parsed_start < MIN_ANALYSIS_RANGE_S:
+            raise AnalysisValidationError("Selected time range must be at least 15 seconds.")
+
+    custom_tid: Optional[str] = None
+    if custom_transcript_id not in (None, ""):
+        custom_tid = normalize_transcript_id(str(custom_transcript_id))
+        load_staged_transcript(custom_tid)
+
     if local_id:
         app_mod._safe_local_upload_path(local_id)
-        if transcribe_provider() == "youtube" and not free_fast_mode():
+        if not custom_tid and transcribe_provider() == "youtube" and not free_fast_mode():
             raise AnalysisValidationError(
                 "Uploaded local videos have no YouTube captions. Switch Transcription provider in Settings "
                 "to Auto, Local Whisper, or a cloud speech-to-text provider."
@@ -493,6 +678,9 @@ def create_analysis_job(
         "num_clips": int(num_clips),
         "clip_language": lang,
         "zero_api": zero_api,
+        "range_start": parsed_start,
+        "range_end": parsed_end,
+        "custom_transcript_id": custom_tid,
     }
     threading.Thread(
         target=_run_analysis_job,
@@ -554,6 +742,9 @@ def _run_analysis_job(job_id: str, params: Dict[str, Any], cancel_event: threadi
         lang = params.get("clip_language")
         num_clips = int(params.get("num_clips") or 5)
         zero_api = params.get("zero_api")
+        range_start = params.get("range_start")
+        range_end = params.get("range_end")
+        custom_tid = params.get("custom_transcript_id")
 
         duration = 0.0
         heatmap: List[Dict[str, Any]] = []
@@ -562,6 +753,8 @@ def _run_analysis_job(job_id: str, params: Dict[str, Any], cancel_event: threadi
         video_id = None
         channel = ""
         video_title = "Video"
+        transcript_source = "whisper"
+        transcript: Dict[str, Any] = {}
 
         if local_video_id:
             app_mod = _app_module()
@@ -569,23 +762,6 @@ def _run_analysis_job(job_id: str, params: Dict[str, Any], cancel_event: threadi
             video_title = os.path.splitext(os.path.basename(local_path))[0] or "Video"
             duration = _probe_duration_safe(local_path)
             source_type = "local"
-
-            def on_local_status(stage_name: str) -> None:
-                _check_cancel()
-                _set_job(
-                    job_id,
-                    stage="transcribing",
-                    progress=28,
-                    message="Transcribing local video...",
-                )
-
-            transcript = transcribe_local(
-                local_path,
-                video_url=None,
-                language=None,
-                on_status=on_local_status,
-                cancel_event=cancel_event,
-            )
         else:
             source_type = "youtube"
             source_url = url
@@ -603,9 +779,46 @@ def _run_analysis_job(job_id: str, params: Dict[str, Any], cancel_event: threadi
                 chapters = [c for c in raw_chapters if isinstance(c, dict)]
             _check_cancel()
 
+        if custom_tid:
+            try:
+                staged = load_staged_transcript(custom_tid)
+            except AnalysisNotFoundError as exc:
+                raise RuntimeError("Uploaded transcript not found. Please upload it again.") from exc
+            transcript_source = "manual_srt" if str(staged.get("format") or "").lower() == "srt" else "manual_txt"
+            try:
+                staged_duration = float(staged.get("duration") or 0.0)
+            except (TypeError, ValueError):
+                staged_duration = 0.0
+            transcript = {
+                "duration": staged_duration,
+                "segments": list(staged.get("segments") or []),
+            }
+            _set_job(job_id, stage="ranking", progress=58, message="Using uploaded transcript...")
+        elif local_video_id:
+            def on_local_status(stage_name: str) -> None:
+                _check_cancel()
+                _set_job(
+                    job_id,
+                    stage="transcribing",
+                    progress=28,
+                    message="Transcribing local video...",
+                )
+
+            _set_job(job_id, stage="transcribing", progress=28, message="Transcribing local video...")
+            transcript = transcribe_local(
+                local_path,
+                video_url=None,
+                language=None,
+                on_status=on_local_status,
+                cancel_event=cancel_event,
+            )
+            transcript_source = "whisper"
+        else:
             _set_job(job_id, stage="transcribing", progress=25, message="Checking YouTube captions...")
             transcript = fetch_native_transcript_only(url, out_dir=work_dir, language=None)
-            if not (transcript and transcript.get("segments")):
+            if transcript and transcript.get("segments"):
+                transcript_source = "youtube"
+            else:
                 _check_cancel()
                 if transcribe_provider() == "youtube":
                     raise RuntimeError(
@@ -641,10 +854,13 @@ def _run_analysis_job(job_id: str, params: Dict[str, Any], cancel_event: threadi
                     on_status=on_remote_status,
                     cancel_event=cancel_event,
                 )
+                transcript_source = "whisper"
 
         _check_cancel()
         segments = _normalize_transcript(transcript or {})
         if not segments:
+            if custom_tid:
+                raise RuntimeError("Uploaded transcript contains no usable segments.")
             raise RuntimeError("Whisper produced no segments. The video may have no detectable speech.")
         try:
             transcript_duration = float((transcript or {}).get("duration") or 0.0)
@@ -653,20 +869,46 @@ def _run_analysis_job(job_id: str, params: Dict[str, Any], cancel_event: threadi
         last_end = float(segments[-1]["end"]) if segments else 0.0
         duration = max(duration, transcript_duration, last_end)
 
+        analysis_range: Optional[Dict[str, float]] = None
+        clip_bounds: Optional[Tuple[float, float]] = None
+        scoped_segments = segments
+        scoped_heatmap = heatmap
+        if range_start is not None or range_end is not None:
+            eff_start = float(range_start) if range_start is not None else 0.0
+            eff_end = float(range_end) if range_end is not None else float(duration)
+            if duration > 0 and eff_start >= duration:
+                raise RuntimeError("Start time exceeds video duration.")
+            if duration > 0 and eff_end > duration:
+                eff_end = float(duration)
+            if eff_end - eff_start < MIN_ANALYSIS_RANGE_S - 1e-9:
+                raise RuntimeError("Selected time range is shorter than 15 seconds.")
+            scoped_segments = _clip_segments(segments, eff_start, eff_end)
+            if not scoped_segments:
+                raise RuntimeError("No speech segments found in the selected time range.")
+            scoped_heatmap = [
+                block for block in heatmap
+                if float(block["end"]) > eff_start and float(block["start"]) < eff_end
+            ]
+            analysis_range = {"start": round(eff_start, 3), "end": round(eff_end, 3)}
+            clip_bounds = (eff_start, eff_end)
+
         _set_job(job_id, stage="ranking", progress=58, message="Finding highlight moments...")
         _check_cancel()
 
         hl_kwargs: Dict[str, Any] = {}
-        if heatmap:
-            hl_kwargs["heatmap"] = heatmap
+        if scoped_heatmap:
+            hl_kwargs["heatmap"] = scoped_heatmap
         if video_title:
             hl_kwargs["video_title"] = video_title
         if channel:
             hl_kwargs["video_channel"] = channel
         if chapters:
             hl_kwargs["chapters"] = chapters
+        hl_transcript: Dict[str, Any] = dict(transcript) if isinstance(transcript, dict) else {}
+        hl_transcript["segments"] = scoped_segments
+        hl_transcript["duration"] = duration
         result = get_highlights(
-            transcript or {},
+            hl_transcript,
             num_clips=num_clips,
             clip_language=lang,
             cancel_event=cancel_event,
@@ -692,10 +934,20 @@ def _run_analysis_job(job_id: str, params: Dict[str, Any], cancel_event: threadi
             transcript=segments,
             highlights=(result or {}).get("highlights") or [],
             num_clips=num_clips,
+            analysis_range=analysis_range,
+            transcript_source=transcript_source,
+            clip_bounds=clip_bounds,
         )
         _check_cancel()
         _set_job(job_id, stage="saving", progress=92, message="Saving analysis...")
         save_analysis(analysis, analysis_id)
+        if custom_tid:
+            try:
+                staged_path = transcript_file_path(custom_tid)
+                if os.path.isfile(staged_path):
+                    os.remove(staged_path)
+            except (OSError, AnalysisValidationError):
+                pass
         _set_job(
             job_id,
             status="completed",
@@ -771,6 +1023,9 @@ def list_analysis_history(q: str = "") -> List[Dict[str, Any]]:
             "source_type": data.get("source_type") or "youtube",
             "video_id": data.get("video_id"),
             "duration": data.get("duration", 0),
+            "analysis_range": data.get("analysis_range"),
+            "transcript_source": data.get("transcript_source")
+            or ("youtube" if data.get("source_type") == "youtube" else "whisper"),
             "clip_count": len(clips),
             "marked_count": sum(1 for c in clips if c.get("marked")),
             "created_at": data.get("created_at") or "",
@@ -1113,7 +1368,139 @@ def _as_render_job_response(job: Dict[str, Any]) -> Dict[str, Any]:
         "results": copy.deepcopy(job.get("results") or []),
         "workspace_id": job.get("workspace_id"),
         "error": job.get("error"),
+        "render_mode": job.get("render_mode") or "individual",
     }
+
+
+def _sanitize_compilation_title(raw: Any, fallback_base: Any) -> str:
+    def _clean(value: Any) -> str:
+        text = "".join(
+            ch if ord(ch) >= 32 and ord(ch) != 127 else " "
+            for ch in str(value or "")
+        )
+        text = text.replace("/", " ").replace("\\", " ")
+        text = re.sub(r"\.{2,}", ".", text)
+        return " ".join(text.split()).strip()
+
+    title = _clean(raw)[:120].strip(" .")
+    if not title:
+        base = _clean(fallback_base)[:100].strip(" .")
+        title = f"{base} Compilation" if base else "Compilation"
+    return (title[:120].strip() or "Compilation")
+
+
+def _sanitize_compilation_filename(title: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "_", str(title or "")).strip("_")[:80]
+    return f"{safe or 'compilation'}.mp4"
+
+
+def _clip_duration_s(clip: Dict[str, Any]) -> float:
+    try:
+        value = float(clip.get("duration") or 0.0)
+    except (TypeError, ValueError):
+        value = 0.0
+    if not math.isfinite(value) or value <= 0:
+        try:
+            value = float(clip.get("end") or 0.0) - float(clip.get("start") or 0.0)
+        except (TypeError, ValueError):
+            value = 0.0
+    if not math.isfinite(value) or value <= 0:
+        return 0.0
+    return value
+
+
+def _probe_stream_duration_s(path: str) -> float:
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1", path,
+            ],
+            capture_output=True, text=True, timeout=8, check=False,
+        )
+        if res.returncode == 0:
+            lines = [line.strip() for line in (res.stdout or "").splitlines() if line.strip()]
+            if lines:
+                value = float(lines[-1])
+                if math.isfinite(value) and value > 0:
+                    return value
+    except Exception:
+        pass
+    return 0.0
+
+
+def _concat_rendered_clips(
+    clip_paths: List[str],
+    out_path: str,
+    cancel_event: Optional[threading.Event] = None,
+) -> str:
+    if not clip_paths:
+        raise RuntimeError("No clips to merge.")
+    for path in clip_paths:
+        if not path or not os.path.isfile(path) or os.path.getsize(path) <= 0:
+            raise RuntimeError("One of the clips to merge is missing or empty.")
+    count = len(clip_paths)
+    has_audio = [bool(_probe_has_audio(path)) for path in clip_paths]
+    any_audio = any(has_audio)
+    input_args: List[str] = []
+    for path in clip_paths:
+        input_args.extend(["-i", path])
+    graph_parts: List[str] = []
+    concat_inputs: List[str] = []
+    for idx, path in enumerate(clip_paths):
+        graph_parts.append(
+            f"[{idx}:v:0]setpts=PTS-STARTPTS,"
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1,fps=30,format=yuv420p"
+            f"[v{idx}]"
+        )
+        if not any_audio:
+            concat_inputs.append(f"[v{idx}]")
+            continue
+        if has_audio[idx]:
+            graph_parts.append(
+                f"[{idx}:a:0]asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0,"
+                f"aformat=sample_rates=48000:channel_layouts=stereo[a{idx}]"
+            )
+        else:
+            duration = _probe_stream_duration_s(path) or 1.0
+            graph_parts.append(
+                "anullsrc=r=48000:cl=stereo,"
+                f"atrim=start=0:end={duration:.3f},asetpts=PTS-STARTPTS,"
+                f"aformat=sample_rates=48000:channel_layouts=stereo[a{idx}]"
+            )
+        concat_inputs.append(f"[v{idx}][a{idx}]")
+    if any_audio:
+        filter_complex = (
+            ";".join(graph_parts)
+            + ";"
+            + "".join(concat_inputs)
+            + f"concat=n={count}:v=1:a=1[vout][aout]"
+        )
+    else:
+        filter_complex = (
+            ";".join(graph_parts)
+            + ";"
+            + "".join(concat_inputs)
+            + f"concat=n={count}:v=1:a=0[vout]"
+        )
+    cmd = [
+        "ffmpeg", "-y", "-loglevel", "error",
+        *input_args,
+        "-filter_complex", filter_complex,
+        "-map", "[vout]",
+    ]
+    if any_audio:
+        cmd.extend(["-map", "[aout]"])
+    cmd.extend(_get_encoder_flags())
+    if any_audio:
+        cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+    else:
+        cmd.append("-an")
+    cmd.extend(["-pix_fmt", "yuv420p", "-movflags", "+faststart", out_path])
+    _run_ffmpeg(cmd, timeout=7200.0, cancel_event=cancel_event)
+    if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 0:
+        raise RuntimeError("Merged compilation produced no output.")
+    return out_path
 
 
 def create_render_job(
@@ -1121,9 +1508,14 @@ def create_render_job(
     clip_ids: List[str],
     aspect_ratio: str = "9:16",
     workspace_name: str = "Analyze Picks",
+    render_mode: str = "individual",
+    compilation_title: Optional[str] = None,
 ) -> Dict[str, Any]:
     analysis = load_analysis(analysis_id)
     aid = normalize_analysis_id(analysis.get("analysis_id") or analysis_id)
+    mode = str(render_mode or "individual").strip().lower()
+    if mode not in ALLOWED_RENDER_MODES:
+        raise AnalysisValidationError("render_mode must be 'individual' or 'merged'.")
     if not isinstance(clip_ids, list) or not clip_ids:
         raise AnalysisValidationError("Select at least one clip to render.")
     wanted: List[str] = []
@@ -1131,6 +1523,11 @@ def create_render_job(
         clean = normalize_clip_id(str(cid))
         if clean not in wanted:
             wanted.append(clean)
+    if mode == "merged":
+        if len(wanted) < MIN_MERGED_CLIPS:
+            raise AnalysisValidationError("Select at least 2 clips to merge.")
+        if len(wanted) > MAX_MERGED_CLIPS:
+            raise AnalysisValidationError("Merged compilation supports at most 15 clips.")
     available = {
         str(c.get("clip_id")): c
         for c in (analysis.get("clips") or [])
@@ -1139,6 +1536,13 @@ def create_render_job(
     missing = [cid for cid in wanted if cid not in available]
     if missing:
         raise ClipNotFoundError(f"Clip not found: {missing[0]}")
+    if mode == "merged":
+        total_duration = sum(_clip_duration_s(available[cid]) for cid in wanted)
+        if total_duration > MAX_MERGED_DURATION_S + 1e-9:
+            raise AnalysisValidationError("Merged compilation duration must not exceed 1800 seconds.")
+        title = _sanitize_compilation_title(compilation_title, analysis.get("video_title") or "Video")
+    else:
+        title = None
     ratio = str(aspect_ratio or "9:16").strip()
     if ratio not in ALLOWED_ASPECT_RATIOS:
         raise AnalysisValidationError("Unsupported aspect ratio.")
@@ -1155,12 +1559,13 @@ def create_render_job(
         "results": [],
         "workspace_id": None,
         "error": None,
+        "render_mode": mode,
     }
     with _render_jobs_lock:
         _render_jobs[job_id] = job
     threading.Thread(
         target=_run_render_job,
-        args=(job_id, aid, wanted, ratio, ws),
+        args=(job_id, aid, wanted, ratio, ws, mode, title),
         daemon=True,
         name=f"luna-analyze-render-{job_id}",
     ).start()
@@ -1175,7 +1580,128 @@ def get_render_job(job_id: str) -> Optional[Dict[str, Any]]:
         return _as_render_job_response(copy.deepcopy(job))
 
 
-def _run_render_job(job_id: str, analysis_id: str, clip_ids: List[str], aspect_ratio: str, workspace_name: str) -> None:
+def _prepare_render_source(
+    job_id: str,
+    analysis: Dict[str, Any],
+    highlights: List[Dict[str, Any]],
+    app_mod: Any,
+    work_dir: str,
+    render_root: str,
+) -> Tuple[bool, str]:
+    os.makedirs(render_root, exist_ok=True)
+    is_local = analysis.get("source_type") == "local"
+    if is_local:
+        local_id = analysis.get("local_video_id")
+        if not local_id:
+            raise RuntimeError("Local source video is missing.")
+        try:
+            source_path = app_mod._safe_local_upload_path(local_id)
+        except ValueError as exc:
+            raise RuntimeError(str(exc)) from exc
+        _set_render_job(job_id, stage="rendering", progress=25)
+        return is_local, source_path
+    source_url = str(analysis.get("source_url") or "").strip()
+    if not source_url:
+        raise RuntimeError("Source URL is missing.")
+    os.makedirs(work_dir, exist_ok=True)
+    _set_render_job(job_id, stage="downloading", progress=15)
+    spans = [(h["start_time"], h["end_time"]) for h in highlights]
+    sections = download_clip_sections(
+        source_url,
+        spans,
+        fmt="1080",
+        out_dir=work_dir,
+        duration=float(analysis.get("duration") or 0.0),
+        padding=0.0,
+    )
+    if not sections:
+        raise RuntimeError("No source sections were downloaded for the selected clips.")
+    for hl in highlights:
+        hs, he = hl["start_time"], hl["end_time"]
+        match = next(
+            (
+                sec for sec in sections
+                if float(sec.get("start") or 0.0) <= hs + 0.75
+                and float(sec.get("end") or 0.0) >= he - 0.75
+            ),
+            None,
+        )
+        if match is None:
+            raise RuntimeError("Downloaded sections did not cover all selected clips.")
+        hl["_section_path"] = match["path"]
+        hl["_section_offset"] = float(match.get("start") or 0.0)
+    _set_render_job(job_id, stage="rendering", progress=35)
+    return is_local, sections[0]["path"]
+
+
+def _render_transcript_segments(analysis: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [
+        {"start": float(s.get("start") or 0.0), "end": float(s.get("end") or 0.0), "text": str(s.get("text") or "")}
+        for s in (analysis.get("transcript") or [])
+        if isinstance(s, dict)
+    ]
+
+
+def _save_render_files_to_vault(
+    *,
+    app_mod: Any,
+    job_id: str,
+    workspace_name: str,
+    analysis: Dict[str, Any],
+    is_local: bool,
+    aspect_ratio: str,
+    files_for_proj: List[Dict[str, Any]],
+) -> Any:
+    save_kwargs = {
+        "action": "ai_clip",
+        "platform": "local" if is_local else "youtube",
+        "source_title": analysis.get("video_title") or "Analyze Picks",
+        "files_to_save": files_for_proj,
+        "source_url": analysis.get("source_url"),
+        "channel": analysis.get("channel") or None,
+        "transcribe_provider": None,
+        "aspect_ratio": aspect_ratio,
+        "transcript": {"segments": analysis.get("transcript") or []},
+        "scoring_mode": "analyze",
+        "download_mode": "analyze",
+        "framing_mode": "auto",
+        "hook_5s": False,
+        "burn_captions": False,
+    }
+    try:
+        return app_mod._save_project_to_vault(
+            workspace_name=workspace_name,
+            **save_kwargs,
+        )
+    except ValueError as exc:
+        if "already exists" not in str(exc):
+            raise
+        alt_name = f"{workspace_name} {job_id[:4]}"
+        return app_mod._save_project_to_vault(
+            workspace_name=alt_name,
+            **save_kwargs,
+        )
+
+
+def _run_render_job(
+    job_id: str,
+    analysis_id: str,
+    clip_ids: List[str],
+    aspect_ratio: str,
+    workspace_name: str,
+    render_mode: str = "individual",
+    compilation_title: Optional[str] = None,
+) -> None:
+    if render_mode == "merged":
+        _run_merged_render_job(
+            job_id,
+            analysis_id,
+            clip_ids,
+            aspect_ratio,
+            workspace_name,
+            compilation_title,
+        )
+        return
     app_mod = _app_module()
     render_root = os.path.join(analysis_dir_path(analysis_id), "renders", job_id)
     work_dir = os.path.join(render_root, "_src")
@@ -1201,56 +1727,15 @@ def _run_render_job(job_id: str, analysis_id: str, clip_ids: List[str], aspect_r
                 "caption": str(clip.get("reason") or clip.get("title") or "Highlight"),
             })
         os.makedirs(render_root, exist_ok=True)
-
-        is_local = analysis.get("source_type") == "local"
-        if is_local:
-            local_id = analysis.get("local_video_id")
-            if not local_id:
-                raise RuntimeError("Local source video is missing.")
-            try:
-                source_path = app_mod._safe_local_upload_path(local_id)
-            except ValueError as exc:
-                raise RuntimeError(str(exc)) from exc
-            _set_render_job(job_id, stage="rendering", progress=25)
-        else:
-            source_url = str(analysis.get("source_url") or "").strip()
-            if not source_url:
-                raise RuntimeError("Source URL is missing.")
-            os.makedirs(work_dir, exist_ok=True)
-            _set_render_job(job_id, stage="downloading", progress=15)
-            spans = [(h["start_time"], h["end_time"]) for h in highlights]
-            sections = download_clip_sections(
-                source_url,
-                spans,
-                fmt="1080",
-                out_dir=work_dir,
-                duration=float(analysis.get("duration") or 0.0),
-                padding=0.0,
-            )
-            if not sections:
-                raise RuntimeError("No source sections were downloaded for the selected clips.")
-            for hl in highlights:
-                hs, he = hl["start_time"], hl["end_time"]
-                match = next(
-                    (
-                        sec for sec in sections
-                        if float(sec.get("start") or 0.0) <= hs + 0.75
-                        and float(sec.get("end") or 0.0) >= he - 0.75
-                    ),
-                    None,
-                )
-                if match is None:
-                    raise RuntimeError("Downloaded sections did not cover all selected clips.")
-                hl["_section_path"] = match["path"]
-                hl["_section_offset"] = float(match.get("start") or 0.0)
-            source_path = sections[0]["path"]
-            _set_render_job(job_id, stage="rendering", progress=35)
-
-        transcript_segments = [
-            {"start": float(s.get("start") or 0.0), "end": float(s.get("end") or 0.0), "text": str(s.get("text") or "")}
-            for s in (analysis.get("transcript") or [])
-            if isinstance(s, dict)
-        ]
+        is_local, source_path = _prepare_render_source(
+            job_id,
+            analysis,
+            highlights,
+            app_mod,
+            work_dir,
+            render_root,
+        )
+        transcript_segments = _render_transcript_segments(analysis)
 
         def on_progress(done: int, total: int) -> None:
             pct = 40 + (done / max(1, total)) * 40
@@ -1305,35 +1790,15 @@ def _run_render_job(job_id: str, analysis_id: str, clip_ids: List[str], aspect_r
         _set_render_job(job_id, stage="saving", progress=85)
         saved_proj = None
         if files_for_proj:
-            save_kwargs = {
-                "action": "ai_clip",
-                "platform": "local" if is_local else "youtube",
-                "source_title": analysis.get("video_title") or "Analyze Picks",
-                "files_to_save": files_for_proj,
-                "source_url": analysis.get("source_url"),
-                "channel": analysis.get("channel") or None,
-                "transcribe_provider": None,
-                "aspect_ratio": aspect_ratio,
-                "transcript": {"segments": analysis.get("transcript") or []},
-                "scoring_mode": "analyze",
-                "download_mode": "analyze",
-                "framing_mode": "auto",
-                "hook_5s": False,
-                "burn_captions": False,
-            }
-            try:
-                saved_proj = app_mod._save_project_to_vault(
-                    workspace_name=workspace_name,
-                    **save_kwargs,
-                )
-            except ValueError as exc:
-                if "already exists" not in str(exc):
-                    raise
-                alt_name = f"{workspace_name} {job_id[:4]}"
-                saved_proj = app_mod._save_project_to_vault(
-                    workspace_name=alt_name,
-                    **save_kwargs,
-                )
+            saved_proj = _save_render_files_to_vault(
+                app_mod=app_mod,
+                job_id=job_id,
+                workspace_name=workspace_name,
+                analysis=analysis,
+                is_local=is_local,
+                aspect_ratio=aspect_ratio,
+                files_for_proj=files_for_proj,
+            )
             if saved_proj:
                 vault_urls = {
                     f.get("filename"): f.get("url")
@@ -1361,5 +1826,164 @@ def _run_render_job(job_id: str, analysis_id: str, clip_ids: List[str], aspect_r
             error=str(exc) or exc.__class__.__name__,
         )
     finally:
+        if os.path.isdir(work_dir):
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _run_merged_render_job(
+    job_id: str,
+    analysis_id: str,
+    clip_ids: List[str],
+    aspect_ratio: str,
+    workspace_name: str,
+    compilation_title: Optional[str] = None,
+) -> None:
+    app_mod = _app_module()
+    render_root = os.path.join(analysis_dir_path(analysis_id), "renders", job_id)
+    work_dir = os.path.join(render_root, "_src")
+    intermediate_paths: List[str] = []
+    try:
+        _set_render_job(job_id, status="running", stage="preparing", progress=5)
+        analysis = load_analysis(analysis_id)
+        by_id = {
+            str(c.get("clip_id")): c
+            for c in (analysis.get("clips") or [])
+            if isinstance(c, dict)
+        }
+        selected = [by_id[cid] for cid in clip_ids if cid in by_id]
+        if len(selected) != len(clip_ids):
+            raise RuntimeError("One or more selected clips were not found in the analysis.")
+        highlights: List[Dict[str, Any]] = []
+        for clip in selected:
+            highlights.append({
+                "start_time": float(clip.get("start") or 0.0),
+                "end_time": float(clip.get("end") or 0.0),
+                "title": str(clip.get("title") or "Highlight"),
+                "score": int(clip.get("score") or 0),
+                "caption": str(clip.get("reason") or clip.get("title") or "Highlight"),
+            })
+        os.makedirs(render_root, exist_ok=True)
+        is_local, source_path = _prepare_render_source(
+            job_id,
+            analysis,
+            highlights,
+            app_mod,
+            work_dir,
+            render_root,
+        )
+        transcript_segments = _render_transcript_segments(analysis)
+
+        def on_progress(done: int, total: int) -> None:
+            pct = 35 + (done / max(1, total)) * 35
+            _set_render_job(job_id, stage="rendering", progress=round(pct, 1))
+
+        shorts = crop_highlights_local(
+            source_path,
+            highlights,
+            aspect_ratio=aspect_ratio,
+            out_dir=render_root,
+            use_face_detect=False,
+            on_progress=on_progress,
+            transcript_segments=transcript_segments,
+            framing_mode="auto",
+            target_quality="1080",
+        )
+        if not isinstance(shorts, list) or len(shorts) != len(highlights):
+            raise RuntimeError("Failed to render all selected clips for merged compilation.")
+        clip_paths: List[str] = []
+        for idx, clip in enumerate(selected):
+            item = shorts[idx] if idx < len(shorts) else None
+            if not isinstance(item, dict):
+                raise RuntimeError(f"Failed to render clip {clip.get('clip_id')} for merged compilation.")
+            clip_path = item.get("clip_url")
+            if not clip_path or not os.path.isfile(clip_path) or os.path.getsize(clip_path) <= 0:
+                reason = item.get("error") or "render produced no output"
+                raise RuntimeError(
+                    f"Failed to render clip {clip.get('clip_id')} for merged compilation: {reason}"
+                )
+            clip_paths.append(clip_path)
+            intermediate_paths.append(clip_path)
+
+        title = _sanitize_compilation_title(compilation_title, analysis.get("video_title") or "Video")
+        out_filename = _sanitize_compilation_filename(title)
+        existing_names = {os.path.basename(p).lower() for p in clip_paths}
+        if out_filename.lower() in existing_names:
+            out_filename = f"merged_{out_filename}"
+        out_path = os.path.join(render_root, out_filename)
+        if not _is_inside(out_path, render_root):
+            raise RuntimeError("Invalid merged compilation path.")
+
+        _set_render_job(job_id, stage="merging", progress=75)
+        _concat_rendered_clips(clip_paths, out_path)
+        _set_render_job(job_id, stage="merging", progress=88)
+
+        durations = [_clip_duration_s(clip) for clip in selected]
+        starts = [float(clip.get("start") or 0.0) for clip in selected]
+        ends = [float(clip.get("end") or 0.0) for clip in selected]
+        result = {
+            "clip_id": "merged",
+            "title": title,
+            "filename": out_filename,
+            "start_time": min(starts) if starts else 0.0,
+            "end_time": max(ends) if ends else 0.0,
+            "duration": round(sum(durations), 3),
+            "merged_clip_ids": list(clip_ids),
+            "url": f"/output/_analyses/{analysis_id}/renders/{job_id}/{out_filename}",
+        }
+        files_for_proj = [{
+            "file_path": out_path,
+            "title": title,
+            "type": "video",
+            "score": max((int(c.get("score") or 0) for c in selected), default=0),
+            "caption": f"Merged compilation of {len(selected)} clips",
+            "start_time": result["start_time"],
+            "end_time": result["end_time"],
+            "aspect_ratio": aspect_ratio,
+            "burned_captions": False,
+            "hook_5s": False,
+        }]
+
+        _set_render_job(job_id, stage="saving", progress=90)
+        saved_proj = _save_render_files_to_vault(
+            app_mod=app_mod,
+            job_id=job_id,
+            workspace_name=workspace_name,
+            analysis=analysis,
+            is_local=is_local,
+            aspect_ratio=aspect_ratio,
+            files_for_proj=files_for_proj,
+        )
+        if saved_proj:
+            vault_urls = {
+                f.get("filename"): f.get("url")
+                for f in (saved_proj.get("_saved_files") or saved_proj.get("files") or [])
+                if isinstance(f, dict)
+            }
+            if vault_urls.get(result["filename"]):
+                result["url"] = vault_urls[result["filename"]]
+
+        _set_render_job(
+            job_id,
+            status="completed",
+            stage="done",
+            progress=100,
+            results=[result],
+            workspace_id=saved_proj.get("project_id") if isinstance(saved_proj, dict) else None,
+            error=None,
+        )
+    except Exception as exc:
+        _set_render_job(
+            job_id,
+            status="failed",
+            stage="failed",
+            error=str(exc) or exc.__class__.__name__,
+        )
+    finally:
+        for path in intermediate_paths:
+            try:
+                if path and os.path.isfile(path):
+                    os.remove(path)
+            except OSError:
+                pass
         if os.path.isdir(work_dir):
             shutil.rmtree(work_dir, ignore_errors=True)

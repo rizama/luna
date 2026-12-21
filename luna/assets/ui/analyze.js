@@ -4,6 +4,7 @@
 
   var THEME_KEY = 'luna_ui_theme';
   var MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+  var MAX_TRANSCRIPT_BYTES = 5 * 1024 * 1024;
 
   function $(id) {
     return document.getElementById(id);
@@ -25,7 +26,9 @@
 
   var state = {
     analysis: null,
-    selected: new Set(),
+    selectedOrder: [],
+    renderMode: 'individual',
+    transcript: null,
     filters: { search: '', score: 'all', sort: 'virality', markedOnly: false },
     playhead: 0,
     heatmapDuration: 0,
@@ -70,6 +73,33 @@
 
   function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
+  }
+
+  function parseTimeInput(raw) {
+    var value = String(raw === null || raw === undefined ? '' : raw).trim();
+    if (!value) return null;
+    var parts = value.split(':');
+    if (parts.length > 3) return NaN;
+    var total = 0;
+    for (var index = 0; index < parts.length; index += 1) {
+      var part = parts[index];
+      if (!/^\d+(\.\d+)?$/.test(part)) return NaN;
+      var number = Number(part);
+      if (index > 0 && number >= 60) return NaN;
+      total = total * 60 + number;
+    }
+    return total;
+  }
+
+  function readRange() {
+    var start = parseTimeInput($('anRangeStart').value);
+    var end = parseTimeInput($('anRangeEnd').value);
+    if (Number.isNaN(start)) throw new Error('Range start must be MM:SS, HH:MM:SS, or seconds.');
+    if (Number.isNaN(end)) throw new Error('Range end must be MM:SS, HH:MM:SS, or seconds.');
+    if (start !== null && end !== null && end - start < 15) {
+      throw new Error('The selected range must be at least 15 seconds.');
+    }
+    return { start: start, end: end };
   }
 
   function toast(message, tone) {
@@ -212,6 +242,74 @@
     }
   }
 
+  /* ---------------- manual transcript ---------------- */
+
+  function renderTranscriptChip() {
+    var chip = $('anTranscriptChip');
+    if (!state.transcript) {
+      chip.hidden = true;
+      return;
+    }
+    $('anTranscriptName').textContent = state.transcript.filename || 'Transcript';
+    var meta = [];
+    if (state.transcript.format) meta.push(String(state.transcript.format).toUpperCase());
+    if (state.transcript.segment_count) meta.push(state.transcript.segment_count + ' segments');
+    $('anTranscriptMeta').textContent = meta.length ? '· ' + meta.join(' · ') : '';
+    chip.hidden = false;
+  }
+
+  async function uploadTranscript(file) {
+    if (!file) return;
+    if (!/\.(srt|txt)$/i.test(file.name)) {
+      toast('Unsupported transcript format. Use .srt or .txt.', 'error');
+      return;
+    }
+    if (file.size > MAX_TRANSCRIPT_BYTES) {
+      toast('Transcript is larger than the 5 MB limit.', 'error');
+      return;
+    }
+    var button = $('anTranscriptBtn');
+    button.disabled = true;
+    button.textContent = 'Uploading...';
+    try {
+      var response = await fetch('/api/analyze/upload-transcript?filename=' + encodeURIComponent(file.name), {
+        method: 'POST',
+        body: file
+      });
+      var data = null;
+      try {
+        data = await response.json();
+      } catch (_) {
+        data = null;
+      }
+      if (!response.ok) {
+        throw new Error((data && data.detail) || 'Transcript upload failed (' + response.status + ')');
+      }
+      state.transcript = data;
+      renderTranscriptChip();
+      toast('Transcript ready: ' + (data.segment_count || 0) + ' segments.');
+    } catch (error) {
+      toast(error.message || 'Transcript upload failed.', 'error');
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Upload transcript (.srt / .txt)';
+      $('anTranscriptInput').value = '';
+    }
+  }
+
+  async function removeTranscript() {
+    var current = state.transcript;
+    if (!current) return;
+    state.transcript = null;
+    renderTranscriptChip();
+    if (!current.transcript_id) return;
+    try {
+      await api('/api/analyze/transcripts/' + encodeURIComponent(current.transcript_id), { method: 'DELETE' });
+    } catch (error) {
+      toast(error.message || 'Could not remove the uploaded transcript.', 'error');
+    }
+  }
+
   /* ---------------- analysis job ---------------- */
 
   function setFormError(message) {
@@ -289,13 +387,23 @@
       setFormError('Use either a YouTube link or a local upload, not both.');
       return;
     }
+    var range = null;
+    try {
+      range = readRange();
+    } catch (error) {
+      setFormError(error.message);
+      return;
+    }
     var zeroChoice = $('anZeroApi').value;
     var payload = {
       url: url || '',
       local_video_id: upload ? upload.upload_id : null,
       num_clips: Number($('anNumClips').value) || 5,
       clip_language: $('anLanguage').value,
-      zero_api: zeroChoice === 'auto' ? null : zeroChoice === 'true'
+      zero_api: zeroChoice === 'auto' ? null : zeroChoice === 'true',
+      range_start: range.start,
+      range_end: range.end,
+      custom_transcript_id: state.transcript ? state.transcript.transcript_id : null
     };
     var button = $('anStartBtn');
     button.disabled = true;
@@ -463,7 +571,38 @@
         svg.appendChild(rect);
       });
     }
+    renderHeatmapRange(analysis, duration);
     updatePlayhead();
+  }
+
+  function renderHeatmapRange(analysis, duration) {
+    var range = analysis.analysis_range;
+    if (!range || typeof range !== 'object' || !(duration > 0)) return;
+    var start = clamp(Number(range.start) || 0, 0, duration);
+    var end = clamp(Number(range.end) || 0, 0, duration);
+    if (!(end > start)) return;
+    var svg = $('anHeatmapSvg');
+    var ns = 'http://www.w3.org/2000/svg';
+    [[0, start], [end, duration]].forEach(function (pair) {
+      var width = pair[1] - pair[0];
+      if (width <= 0) return;
+      var dim = document.createElementNS(ns, 'rect');
+      dim.setAttribute('x', ((pair[0] / duration) * 1000).toFixed(2));
+      dim.setAttribute('y', '0');
+      dim.setAttribute('width', ((width / duration) * 1000).toFixed(2));
+      dim.setAttribute('height', '120');
+      dim.setAttribute('class', 'an-heatmap-dim');
+      svg.appendChild(dim);
+    });
+    [start, end].forEach(function (mark) {
+      var line = document.createElementNS(ns, 'line');
+      line.setAttribute('x1', ((mark / duration) * 1000).toFixed(2));
+      line.setAttribute('x2', ((mark / duration) * 1000).toFixed(2));
+      line.setAttribute('y1', '0');
+      line.setAttribute('y2', '120');
+      line.setAttribute('class', 'an-heatmap-range-line');
+      svg.appendChild(line);
+    });
   }
 
   /* ---------------- analysis rendering ---------------- */
@@ -472,6 +611,32 @@
     return (analysis.clips || []).filter(function (clip) {
       return clip.marked;
     }).length;
+  }
+
+  function rangeLabel(range) {
+    if (!range || typeof range !== 'object') return '';
+    var start = Number(range.start);
+    var end = Number(range.end);
+    if (!isFinite(start) || !isFinite(end)) return '';
+    return 'Range ' + fmtTs(start) + ' - ' + fmtTs(end);
+  }
+
+  function transcriptSourceLabel(source) {
+    if (source === 'manual_srt') return 'Manual SRT';
+    if (source === 'manual_txt') return 'Manual TXT';
+    return '';
+  }
+
+  function metaBadgeLabels(item) {
+    return [rangeLabel(item.analysis_range), transcriptSourceLabel(item.transcript_source)].filter(Boolean);
+  }
+
+  function buildBadgeRow(labels) {
+    var row = el('div', { className: 'an-meta-badges' });
+    labels.forEach(function (label) {
+      row.appendChild(el('span', { className: 'an-badge an-badge-info', text: label }));
+    });
+    return row;
   }
 
   function renderAnalysisMeta() {
@@ -483,11 +648,18 @@
     parts.push((analysis.clips || []).length + ' clips');
     parts.push(markedCount(analysis) + ' marked');
     $('anMeta').textContent = parts.join(' · ');
+    var host = $('anMetaBadges');
+    while (host.firstChild) host.removeChild(host.firstChild);
+    var labels = metaBadgeLabels(analysis);
+    labels.forEach(function (label) {
+      host.appendChild(el('span', { className: 'an-badge an-badge-info', text: label }));
+    });
+    host.hidden = labels.length === 0;
   }
 
   function showAnalysis(analysis) {
     state.analysis = analysis;
-    state.selected.clear();
+    state.selectedOrder = [];
     state.playhead = 0;
     $('anAnalysisView').hidden = false;
     $('anTitle').textContent = analysis.video_title || 'Video';
@@ -513,7 +685,7 @@
 
   function clearAnalysisView() {
     state.analysis = null;
-    state.selected.clear();
+    state.selectedOrder = [];
     $('anAnalysisView').hidden = true;
     $('anClipList').textContent = '';
     try {
@@ -582,11 +754,14 @@
     var selectWrap = el('label', { className: 'an-clip-select' });
     var checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
-    checkbox.checked = state.selected.has(clip.clip_id);
+    checkbox.checked = state.selectedOrder.indexOf(clip.clip_id) !== -1;
     checkbox.setAttribute('aria-label', 'Select clip for rendering: ' + (clip.title || clip.clip_id));
     checkbox.addEventListener('change', function () {
-      if (checkbox.checked) state.selected.add(clip.clip_id);
-      else state.selected.delete(clip.clip_id);
+      if (checkbox.checked) {
+        if (state.selectedOrder.indexOf(clip.clip_id) === -1) state.selectedOrder.push(clip.clip_id);
+      } else {
+        state.selectedOrder = state.selectedOrder.filter(function (id) { return id !== clip.clip_id; });
+      }
       updateRenderBar();
     });
     selectWrap.appendChild(checkbox);
@@ -682,7 +857,9 @@
     analysis.clips = (analysis.clips || []).map(function (clip) {
       return clip.clip_id === updated.clip_id ? updated : clip;
     });
-    if (!updated.marked) state.selected.delete(updated.clip_id);
+    if (!updated.marked) {
+      state.selectedOrder = state.selectedOrder.filter(function (id) { return id !== updated.clip_id; });
+    }
     renderAnalysisMeta();
     renderClipList();
     updateRenderBar();
@@ -762,12 +939,107 @@
 
   /* ---------------- render selected ---------------- */
 
+  function selectedClips() {
+    var analysis = state.analysis;
+    if (!analysis) return [];
+    var byId = {};
+    (analysis.clips || []).forEach(function (clip) {
+      byId[clip.clip_id] = clip;
+    });
+    return state.selectedOrder.map(function (id) {
+      return byId[id];
+    }).filter(Boolean);
+  }
+
+  function selectedDuration() {
+    return selectedClips().reduce(function (sum, clip) {
+      return sum + (Number(clip.duration) || 0);
+    }, 0);
+  }
+
+  function queueButton(label, name, disabled, onClick) {
+    var button = el('button', { className: 'an-queue-btn', text: label });
+    button.type = 'button';
+    button.setAttribute('aria-label', name);
+    button.title = name;
+    button.disabled = !!disabled;
+    button.addEventListener('click', onClick);
+    return button;
+  }
+
+  function moveSelected(index, delta) {
+    var next = index + delta;
+    if (next < 0 || next >= state.selectedOrder.length) return;
+    var ids = state.selectedOrder.slice();
+    var moved = ids.splice(index, 1)[0];
+    ids.splice(next, 0, moved);
+    state.selectedOrder = ids;
+    updateRenderBar();
+    var items = $('anMergeQueue').querySelectorAll('.an-merge-item');
+    var target = items[next];
+    if (!target) return;
+    var buttons = target.querySelectorAll('.an-queue-btn');
+    var button = buttons[delta < 0 ? 0 : 1];
+    if (button && !button.disabled) button.focus();
+  }
+
+  function removeSelected(clipId) {
+    state.selectedOrder = state.selectedOrder.filter(function (id) { return id !== clipId; });
+    renderClipList();
+    updateRenderBar();
+  }
+
+  function renderMergeQueue() {
+    var host = $('anMergeQueue');
+    while (host.firstChild) host.removeChild(host.firstChild);
+    if (state.renderMode !== 'merged') return;
+    var clips = selectedClips();
+    if (!clips.length) {
+      host.appendChild(el('p', { className: 'an-empty', text: 'No clips in the merge queue yet.' }));
+      return;
+    }
+    var list = el('ol', { className: 'an-merge-list' });
+    clips.forEach(function (clip, index) {
+      var item = el('li', { className: 'an-merge-item' });
+      item.appendChild(el('span', { className: 'an-merge-index', text: String(index + 1) }));
+      var body = el('div', { className: 'an-merge-body' });
+      body.appendChild(el('span', { className: 'an-merge-title', text: clip.title || 'Highlight' }));
+      body.appendChild(el('span', {
+        className: 'an-merge-meta',
+        text: fmtTs(clip.start) + ' - ' + fmtTs(clip.end) + ' (' + fmtDuration(clip.duration) + ')'
+      }));
+      item.appendChild(body);
+      var actions = el('div', { className: 'an-merge-actions' });
+      actions.appendChild(queueButton('\u2191', 'Move up', index === 0, function () {
+        moveSelected(index, -1);
+      }));
+      actions.appendChild(queueButton('\u2193', 'Move down', index === clips.length - 1, function () {
+        moveSelected(index, 1);
+      }));
+      actions.appendChild(queueButton('\u00d7', 'Remove', false, function () {
+        removeSelected(clip.clip_id);
+      }));
+      item.appendChild(actions);
+      list.appendChild(item);
+    });
+    host.appendChild(list);
+    host.appendChild(el('p', {
+      className: 'an-merge-total',
+      text: clips.length + (clips.length === 1 ? ' clip' : ' clips') + ' · total ' + fmtDuration(selectedDuration())
+    }));
+  }
+
   function updateRenderBar() {
-    var count = state.selected.size;
+    var count = state.selectedOrder.length;
+    var merged = state.renderMode === 'merged';
     $('anSelectedCount').textContent = count
       ? count + (count === 1 ? ' clip selected.' : ' clips selected.')
       : 'No clips selected.';
-    $('anRenderBtn').disabled = count === 0 || !!state.renderPoll;
+    $('anCompilationField').hidden = !merged;
+    $('anMergeQueue').hidden = !merged;
+    $('anMergeHint').hidden = !(merged && count < 2);
+    $('anRenderBtn').disabled = count === 0 || !!state.renderPoll || (merged && count < 2);
+    renderMergeQueue();
   }
 
   function setRenderProgress(percent, status, isError) {
@@ -784,10 +1056,25 @@
   async function startRender() {
     var analysis = state.analysis;
     if (!analysis) return;
-    var clipIds = Array.from(state.selected);
+    var clipIds = state.selectedOrder.slice();
     if (!clipIds.length) {
       toast('Select at least one clip to render.', 'error');
       return;
+    }
+    var merged = state.renderMode === 'merged';
+    if (merged && clipIds.length < 2) {
+      toast('Select at least 2 clips to merge.', 'error');
+      return;
+    }
+    var payload = {
+      clip_ids: clipIds,
+      aspect_ratio: $('anAspectRatio').value,
+      workspace_name: $('anWorkspaceName').value.trim() || 'Analyze Picks',
+      render_mode: merged ? 'merged' : 'individual'
+    };
+    if (merged) {
+      var title = $('anCompilationTitle').value.trim();
+      if (title) payload.compilation_title = title;
     }
     var button = $('anRenderBtn');
     button.disabled = true;
@@ -798,11 +1085,7 @@
       var job = await api('/api/analyze/' + encodeURIComponent(analysis.analysis_id) + '/render-selected', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clip_ids: clipIds,
-          aspect_ratio: $('anAspectRatio').value,
-          workspace_name: $('anWorkspaceName').value.trim() || 'Analyze Picks'
-        })
+        body: JSON.stringify(payload)
       });
       pollRender(job.job_id);
     } catch (error) {
@@ -861,6 +1144,12 @@
         attrs: { href: result.url || '#', target: '_blank', rel: 'noopener noreferrer' }
       });
       host.appendChild(link);
+      var info = [];
+      if (Array.isArray(result.merged_clip_ids) && result.merged_clip_ids.length) {
+        info.push(result.merged_clip_ids.length + ' clips merged');
+      }
+      if (result.duration) info.push(fmtDuration(result.duration));
+      if (info.length) host.appendChild(el('span', { className: 'an-render-info', text: info.join(' · ') }));
     });
     if (job.workspace_id) {
       var workspaceLink = el('a', {
@@ -1056,6 +1345,8 @@
       if (item.duration) meta.push(fmtDuration(item.duration));
       if (item.created_at) meta.push(fmtDate(item.created_at));
       card.appendChild(el('p', { className: 'an-history-meta', text: meta.join(' · ') }));
+      var badges = metaBadgeLabels(item);
+      if (badges.length) card.appendChild(buildBadgeRow(badges));
       var snippets = (item.matched_snippets || []).slice(0, 2);
       if (snippets.length) {
         var box = el('div', { className: 'an-history-snippets' });
@@ -1124,6 +1415,20 @@
     $('anUploadClear').addEventListener('click', function () {
       state.upload = null;
       renderUploadChip();
+    });
+
+    $('anTranscriptBtn').addEventListener('click', function () {
+      $('anTranscriptInput').click();
+    });
+    $('anTranscriptInput').addEventListener('change', function (event) {
+      var file = event.target.files && event.target.files[0];
+      if (file) uploadTranscript(file);
+    });
+    $('anTranscriptClear').addEventListener('click', removeTranscript);
+
+    $('anRenderMode').addEventListener('change', function (event) {
+      state.renderMode = event.target.value === 'merged' ? 'merged' : 'individual';
+      updateRenderBar();
     });
 
     $('anJobCancelBtn').addEventListener('click', async function () {

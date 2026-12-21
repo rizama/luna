@@ -7,13 +7,14 @@ import html
 import importlib
 import os
 import re
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .clipper import analyze_service
+from .clipper.caption_parser import MAX_TRANSCRIPT_BYTES
 
 router = APIRouter()
 
@@ -28,6 +29,9 @@ class AnalyzeStartRequest(BaseModel):
     num_clips: int = Field(5, ge=1, le=15)
     clip_language: str = "id"
     zero_api: Optional[bool] = None
+    range_start: Any = None
+    range_end: Any = None
+    custom_transcript_id: Optional[str] = None
 
 
 class ClipPatchRequest(BaseModel):
@@ -47,6 +51,8 @@ class RenderSelectedRequest(BaseModel):
     clip_ids: List[str]
     aspect_ratio: str = "9:16"
     workspace_name: str = "Analyze Picks"
+    render_mode: str = "individual"
+    compilation_title: Optional[str] = None
 
 
 def _raise_http(exc: Exception) -> None:
@@ -150,9 +156,37 @@ async def api_analyze_start(req: AnalyzeStartRequest):
             num_clips=req.num_clips,
             clip_language_value=req.clip_language,
             zero_api=req.zero_api,
+            range_start=req.range_start,
+            range_end=req.range_end,
+            custom_transcript_id=req.custom_transcript_id,
         )
     except Exception as exc:
         _raise_http(exc)
+
+
+@router.post("/api/analyze/upload-transcript")
+async def api_analyze_upload_transcript(request: Request, filename: str = ""):
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_TRANSCRIPT_BYTES:
+                raise HTTPException(status_code=400, detail="Transcript file exceeds the 5 MB limit.")
+        except ValueError:
+            pass
+    data = await request.body()
+    try:
+        return analyze_service.upload_transcript(filename, data)
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.delete("/api/analyze/transcripts/{transcript_id}")
+async def api_analyze_delete_transcript(transcript_id: str):
+    try:
+        analyze_service.delete_staged_transcript(transcript_id)
+    except Exception as exc:
+        _raise_http(exc)
+    return {"ok": True}
 
 
 @router.get("/api/analyze/jobs/{job_id}")
@@ -270,6 +304,8 @@ async def api_analyze_render_selected(analysis_id: str, req: RenderSelectedReque
             req.clip_ids,
             aspect_ratio=req.aspect_ratio,
             workspace_name=req.workspace_name,
+            render_mode=req.render_mode,
+            compilation_title=req.compilation_title,
         )
     except Exception as exc:
         _raise_http(exc)

@@ -70,6 +70,39 @@
           Settings.
         </p>
 
+        <div class="an-range-row">
+          <div class="an-field">
+            <label for="anRangeStart">Range start <span class="an-optional">optional</span></label>
+            <input id="anRangeStart" type="text" class="an-input" inputmode="numeric" autocomplete="off"
+              spellcheck="false" placeholder="00:00" aria-describedby="anRangeHint" />
+          </div>
+          <div class="an-field">
+            <label for="anRangeEnd">Range end <span class="an-optional">optional</span></label>
+            <input id="anRangeEnd" type="text" class="an-input" inputmode="numeric" autocomplete="off"
+              spellcheck="false" placeholder="00:00" aria-describedby="anRangeHint" />
+          </div>
+        </div>
+        <p id="anRangeHint" class="an-hint">
+          Analyze only part of a long video. Use MM:SS, HH:MM:SS, or seconds. Leave both empty for the whole video.
+        </p>
+
+        <div class="an-upload-row">
+          <button type="button" id="anTranscriptBtn" class="an-btn an-btn-soft">Upload transcript (.srt / .txt)</button>
+          <input id="anTranscriptInput" type="file" class="an-visually-hidden" accept=".srt,.txt,text/plain"
+            tabindex="-1" aria-hidden="true" />
+          <div id="anTranscriptChip" class="an-chip" hidden>
+            <span class="an-chip-dot" aria-hidden="true"></span>
+            <span id="anTranscriptName" class="an-chip-name"></span>
+            <span id="anTranscriptMeta" class="an-chip-meta"></span>
+            <button type="button" id="anTranscriptClear" class="an-chip-clear"
+              aria-label="Remove uploaded transcript">Remove</button>
+          </div>
+        </div>
+        <p class="an-hint">
+          Skip YouTube captions and Whisper when you already have subtitles. Timestamped .txt lines such as
+          [00:12] text work too.
+        </p>
+
         <div class="an-form-grid">
           <div class="an-field">
             <label for="anNumClips">Clips</label>
@@ -125,6 +158,7 @@
         <div class="an-analysis-head-text">
           <h2 id="anTitle" class="an-title">Analysis</h2>
           <p id="anMeta" class="an-muted an-meta"></p>
+          <div id="anMetaBadges" class="an-meta-badges" hidden></div>
         </div>
         <div class="an-analysis-head-actions">
           <a id="anSourceLink" class="an-ghost-btn" href="/" target="_blank" rel="noopener noreferrer" hidden>Open source</a>
@@ -214,6 +248,7 @@
         <div class="an-render-text">
           <h3 id="anRenderHeading" class="an-panel-title">Render selected to Luna</h3>
           <p id="anSelectedCount" class="an-muted">No clips selected.</p>
+          <p id="anMergeHint" class="an-hint" hidden>Select at least 2 clips to merge.</p>
           <div id="anRenderProgressWrap" class="an-render-progress" hidden>
             <div class="an-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
               id="anRenderProgressBar">
@@ -238,8 +273,20 @@
             <label for="anWorkspaceName">Workspace name</label>
             <input id="anWorkspaceName" type="text" class="an-input" value="Analyze Picks" maxlength="80" />
           </div>
+          <div class="an-field">
+            <label for="anRenderMode">Render mode</label>
+            <select id="anRenderMode">
+              <option value="individual">Individual clips</option>
+              <option value="merged">Merged compilation (1 MP4)</option>
+            </select>
+          </div>
+          <div class="an-field" id="anCompilationField" hidden>
+            <label for="anCompilationTitle">Compilation title</label>
+            <input id="anCompilationTitle" type="text" class="an-input" maxlength="120" placeholder="Optional" />
+          </div>
           <button type="button" id="anRenderBtn" class="an-btn an-btn-primary">Render selected</button>
         </div>
+        <div id="anMergeQueue" class="an-merge-queue" hidden></div>
       </section>
     </section>
 
