@@ -263,6 +263,10 @@ from .antigravity_routes import router as antigravity_router  # noqa: E402
 
 app.include_router(antigravity_router)
 
+from .analyze_routes import router as analyze_router  # noqa: E402
+
+app.include_router(analyze_router)
+
 jobs: Dict[str, Dict] = {}
 
 # Cancellation is kept outside the job dict: a threading.Event cannot be JSON-encoded
