@@ -288,6 +288,322 @@
         </div>
         <div id="anMergeQueue" class="an-merge-queue" hidden></div>
       </section>
+
+      <section id="anBrandingPanel" class="an-branding" aria-labelledby="anBrandingHeading">
+        <button type="button" id="anBrandingToggle" class="an-branding-head" aria-expanded="false"
+          aria-controls="anBrandingBody">
+          <span class="an-branding-title">
+            <span id="anBrandingHeading" class="an-panel-title">Branding &amp; Audio</span>
+            <span id="anBrandingSummary" class="an-branding-badge">Off</span>
+          </span>
+          <span class="an-branding-chevron" aria-hidden="true">&#9662;</span>
+        </button>
+
+        <div id="anBrandingBody" class="an-branding-body" hidden>
+          <p id="anBrError" class="an-error" role="alert" hidden></p>
+          <div class="an-branding-grid">
+            <div class="an-branding-controls">
+
+              <div class="an-brcard">
+                <div class="an-brcard-head">
+                  <h3 class="an-brcard-title">Headline hook banner</h3>
+                  <label class="an-switch">
+                    <input type="checkbox" id="anBrHeadlineEnabled" />
+                    <span class="an-switch-track" aria-hidden="true"></span>
+                    <span class="an-switch-text">Enabled</span>
+                  </label>
+                </div>
+                <div id="anBrHeadlineFields" class="an-brcard-fields">
+                  <div class="an-brrow">
+                    <div class="an-field">
+                      <label for="anBrHeadlinePrefix">Prefix</label>
+                      <input id="anBrHeadlinePrefix" class="an-input" type="text" maxlength="40"
+                        placeholder="e.g. WAIT FOR IT: " />
+                    </div>
+                    <div class="an-field">
+                      <label for="anBrHeadlineSuffix">Suffix</label>
+                      <input id="anBrHeadlineSuffix" class="an-input" type="text" maxlength="40"
+                        placeholder="Optional" />
+                    </div>
+                  </div>
+                  <div class="an-brrow">
+                    <div class="an-field">
+                      <label for="anBrHeadlineDuration">Show for</label>
+                      <select id="anBrHeadlineDuration">
+                        <option value="5s">First 5 seconds</option>
+                        <option value="10s">First 10 seconds</option>
+                        <option value="entire">Entire clip</option>
+                      </select>
+                    </div>
+                    <div class="an-field">
+                      <label for="anBrHeadlineBg">Background</label>
+                      <select id="anBrHeadlineBg">
+                        <option value="pill_dark">Dark pill</option>
+                        <option value="pill_light">Light pill</option>
+                        <option value="none">Text only</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="an-brrow">
+                    <div class="an-field">
+                      <label for="anBrHeadlineFont">Font</label>
+                      <select id="anBrHeadlineFont"></select>
+                    </div>
+                    <div class="an-field">
+                      <label for="anBrHeadlineCase">Text case</label>
+                      <select id="anBrHeadlineCase">
+                        <option value="uppercase">UPPERCASE</option>
+                        <option value="original">Original</option>
+                        <option value="capitalize">Capitalize</option>
+                        <option value="lowercase">lowercase</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="an-brslider">
+                    <label for="anBrHeadlineSize">Font size</label>
+                    <input id="anBrHeadlineSize" class="an-range" value="48" type="range" min="24" max="96" step="1" />
+                    <output id="anBrHeadlineSizeVal" for="anBrHeadlineSize">48</output>
+                  </div>
+                  <div class="an-brslider">
+                    <label for="anBrHeadlinePosX">Position X</label>
+                    <input id="anBrHeadlinePosX" class="an-range" value="50" type="range" min="0" max="100" step="1" />
+                    <output id="anBrHeadlinePosXVal" for="anBrHeadlinePosX">50</output>
+                  </div>
+                  <div class="an-brslider">
+                    <label for="anBrHeadlinePosY">Position Y</label>
+                    <input id="anBrHeadlinePosY" class="an-range" value="14" type="range" min="0" max="100" step="1" />
+                    <output id="anBrHeadlinePosYVal" for="anBrHeadlinePosY">14</output>
+                  </div>
+                  <div class="an-brtitles">
+                    <span class="an-label">Headline per selected clip</span>
+                    <div id="anBrHeadlineTitles" class="an-brtitles-list"></div>
+                    <p id="anBrHeadlineTitlesEmpty" class="an-hint">Select clips to edit their headline text.</p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="an-brcard">
+                <div class="an-brcard-head">
+                  <h3 class="an-brcard-title">Watermark</h3>
+                  <label class="an-switch">
+                    <input type="checkbox" id="anBrWmEnabled" />
+                    <span class="an-switch-track" aria-hidden="true"></span>
+                    <span class="an-switch-text">Enabled</span>
+                  </label>
+                </div>
+                <div id="anBrWmFields" class="an-brcard-fields">
+                  <div class="an-brseg" role="radiogroup" aria-label="Watermark source">
+                    <label class="an-brseg-item">
+                      <input type="radio" name="anBrWmMode" value="image" id="anBrWmModeImage" />
+                      <span>Logo image</span>
+                    </label>
+                    <label class="an-brseg-item">
+                      <input type="radio" name="anBrWmMode" value="text" id="anBrWmModeText" />
+                      <span>Text handle</span>
+                    </label>
+                  </div>
+
+                  <div id="anBrWmImageFields">
+                    <div class="an-upload-row">
+                      <button type="button" id="anBrWmUploadBtn" class="an-btn an-btn-soft">Upload logo</button>
+                      <input id="anBrWmFileInput" type="file" class="an-visually-hidden"
+                        accept=".png,.webp,.jpg,.jpeg,image/png,image/webp,image/jpeg" tabindex="-1"
+                        aria-hidden="true" />
+                      <span class="an-hint">PNG, WebP, JPG. Max 5 MB.</span>
+                    </div>
+                    <div id="anBrWmList" class="an-asset-list"></div>
+                    <p id="anBrWmEmpty" class="an-hint">No saved logos yet.</p>
+                  </div>
+
+                  <div id="anBrWmTextFields">
+                    <div class="an-brrow">
+                      <div class="an-field">
+                        <label for="anBrWmText">Handle text</label>
+                        <input id="anBrWmText" class="an-input" type="text" maxlength="60"
+                          placeholder="@yourchannel" />
+                      </div>
+                      <div class="an-field">
+                        <label for="anBrWmFont">Font</label>
+                        <select id="anBrWmFont"></select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="an-brslider">
+                    <label for="anBrWmScale">Size</label>
+                    <input id="anBrWmScale" class="an-range" value="18" type="range" min="5" max="50" step="1" />
+                    <output id="anBrWmScaleVal" for="anBrWmScale">18</output>
+                  </div>
+                  <div class="an-brslider">
+                    <label for="anBrWmOpacity">Opacity</label>
+                    <input id="anBrWmOpacity" class="an-range" value="70" type="range" min="10" max="100" step="1" />
+                    <output id="anBrWmOpacityVal" for="anBrWmOpacity">70</output>
+                  </div>
+
+                  <div class="an-brpresets">
+                    <span class="an-label">Position</span>
+                    <div id="anBrWmPresets" class="an-brpreset-grid" role="group" aria-label="Watermark position"></div>
+                  </div>
+                  <div id="anBrWmCustom" class="an-brcustom" hidden>
+                    <div class="an-brslider">
+                      <label for="anBrWmPosX">Custom X</label>
+                      <input id="anBrWmPosX" class="an-range" value="88" type="range" min="0" max="100" step="1" />
+                      <output id="anBrWmPosXVal" for="anBrWmPosX">88</output>
+                    </div>
+                    <div class="an-brslider">
+                      <label for="anBrWmPosY">Custom Y</label>
+                      <input id="anBrWmPosY" class="an-range" value="8" type="range" min="0" max="100" step="1" />
+                      <output id="anBrWmPosYVal" for="anBrWmPosY">8</output>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="an-brcard">
+                <div class="an-brcard-head">
+                  <h3 class="an-brcard-title">Audio</h3>
+                </div>
+                <div class="an-brcard-fields">
+                  <div class="an-brslider">
+                    <label for="anBrVoiceVolume">Voice boost</label>
+                    <input id="anBrVoiceVolume" class="an-range" value="100" type="range" min="0" max="200" step="5" />
+                    <output id="anBrVoiceVolumeVal" for="anBrVoiceVolume">100%</output>
+                  </div>
+                  <p class="an-hint">Above 100% Luna adds a soft limiter so loud parts do not clip.</p>
+
+                  <div class="an-brcard-head an-brcard-subhead">
+                    <h4 class="an-brcard-subtitle">Hook SFX at frame 0</h4>
+                    <label class="an-switch">
+                      <input type="checkbox" id="anBrSfxEnabled" />
+                      <span class="an-switch-track" aria-hidden="true"></span>
+                      <span class="an-switch-text">Enabled</span>
+                    </label>
+                  </div>
+                  <div id="anBrSfxFields">
+                    <div class="an-upload-row">
+                      <button type="button" id="anBrSfxUploadBtn" class="an-btn an-btn-soft">Upload SFX</button>
+                      <input id="anBrSfxFileInput" type="file" class="an-visually-hidden"
+                        accept=".mp3,.wav,.m4a,.ogg,audio/mpeg,audio/wav,audio/mp4,audio/ogg" tabindex="-1"
+                        aria-hidden="true" />
+                      <span class="an-hint">MP3, WAV, M4A, OGG. Max 15 seconds, 5 MB.</span>
+                    </div>
+                    <div id="anBrSfxList" class="an-asset-list"></div>
+                    <p id="anBrSfxEmpty" class="an-hint">No saved SFX yet.</p>
+                    <audio id="anBrSfxPlayer" class="an-br-audio" controls preload="none" hidden></audio>
+                    <div class="an-brslider">
+                      <label for="anBrSfxVolume">SFX volume</label>
+                      <input id="anBrSfxVolume" class="an-range" value="100" type="range" min="0" max="150" step="5" />
+                      <output id="anBrSfxVolumeVal" for="anBrSfxVolume">100%</output>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="an-brcard">
+                <div class="an-brcard-head">
+                  <h3 class="an-brcard-title">Custom fonts</h3>
+                </div>
+                <div class="an-brcard-fields">
+                  <div class="an-upload-row">
+                    <button type="button" id="anBrFontUploadBtn" class="an-btn an-btn-soft">Upload font</button>
+                    <input id="anBrFontFileInput" type="file" class="an-visually-hidden"
+                      accept=".ttf,.otf,font/ttf,font/otf" tabindex="-1" aria-hidden="true" />
+                    <span class="an-hint">Only .ttf or .otf. Max 10 MB.</span>
+                  </div>
+                  <div id="anBrFontList" class="an-asset-list"></div>
+                </div>
+              </div>
+
+              <div class="an-brcard">
+                <div class="an-brcard-head">
+                  <h3 class="an-brcard-title">Subtitle &amp; filenames</h3>
+                </div>
+                <div class="an-brcard-fields">
+                  <div class="an-brcard-head an-brcard-subhead">
+                    <h4 class="an-brcard-subtitle">Burn-in subtitles</h4>
+                    <label class="an-switch">
+                      <input type="checkbox" id="anBrSubEnabled" checked />
+                      <span class="an-switch-track" aria-hidden="true"></span>
+                      <span class="an-switch-text">Enabled</span>
+                    </label>
+                  </div>
+                  <div id="anBrSubFields">
+                    <div class="an-brslider">
+                      <label for="anBrSubOffset">Sync offset</label>
+                      <input id="anBrSubOffset" class="an-range" value="0" type="range" min="-2" max="2" step="0.05" />
+                      <output id="anBrSubOffsetVal" for="anBrSubOffset">0.00s</output>
+                    </div>
+                    <div class="an-nudge-row" role="group" aria-label="Subtitle offset nudge">
+                      <button type="button" class="an-btn an-btn-soft an-btn-xs" data-nudge="-0.1">-0.1s</button>
+                      <button type="button" class="an-btn an-btn-soft an-btn-xs" data-nudge="0">Reset</button>
+                      <button type="button" class="an-btn an-btn-soft an-btn-xs" data-nudge="0.1">+0.1s</button>
+                    </div>
+                    <div class="an-brrow">
+                      <div class="an-field">
+                        <label for="anBrSubFont">Font</label>
+                        <select id="anBrSubFont"></select>
+                      </div>
+                      <div class="an-field">
+                        <label for="anBrSubCase">Text case</label>
+                        <select id="anBrSubCase">
+                          <option value="original">Original</option>
+                          <option value="uppercase">UPPERCASE</option>
+                          <option value="capitalize">Capitalize</option>
+                          <option value="lowercase">lowercase</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="an-brslider">
+                      <label for="anBrSubSize">Font size</label>
+                      <input id="anBrSubSize" class="an-range" value="56" type="range" min="20" max="96" step="1" />
+                      <output id="anBrSubSizeVal" for="anBrSubSize">56</output>
+                    </div>
+                    <div class="an-brslider">
+                      <label for="anBrSubPosY">Position Y</label>
+                      <input id="anBrSubPosY" class="an-range" value="84" type="range" min="10" max="95" step="1" />
+                      <output id="anBrSubPosYVal" for="anBrSubPosY">84</output>
+                    </div>
+                  </div>
+
+                  <div class="an-brrow">
+                    <div class="an-field">
+                      <label for="anBrFilePrefix">Filename prefix</label>
+                      <input id="anBrFilePrefix" class="an-input" type="text" maxlength="40"
+                        placeholder="e.g. EP12_" />
+                    </div>
+                    <div class="an-field">
+                      <label for="anBrFileSuffix">Filename suffix</label>
+                      <input id="anBrFileSuffix" class="an-input" type="text" maxlength="40"
+                        placeholder="e.g. _9x16" />
+                    </div>
+                  </div>
+                  <div class="an-brname">
+                    <span class="an-label">Output file preview</span>
+                    <code id="anBrFileNamePreview" class="an-brname-value">short_00.mp4</code>
+                  </div>
+                </div>
+              </div>
+
+            </div>
+
+            <aside class="an-branding-side" aria-label="Live branding preview">
+              <div class="an-branding-side-head">
+                <h3 class="an-panel-title">Live preview</h3>
+                <span id="anBrPreviewRatio" class="an-branding-badge">9:16</span>
+              </div>
+              <div class="an-brstage">
+                <div id="anBrandingPreview" class="an-brpreview" data-ratio="9:16">
+                  <span id="anPreviewHeadline" class="an-brpreview-headline" hidden></span>
+                  <span id="anPreviewWatermark" class="an-brpreview-watermark" hidden></span>
+                  <img id="anPreviewWatermarkImg" class="an-brpreview-watermark-img" alt="" hidden />
+                  <span id="anPreviewSubtitle" class="an-brpreview-subtitle">This is how burned captions look</span>
+                </div>
+              </div>
+              <p class="an-hint">Preview follows the aspect ratio above. Final render uses full-resolution frames.</p>
+            </aside>
+          </div>
+        </div>
+      </section>
     </section>
 
     <section class="an-panel an-history" aria-labelledby="anHistoryHeading">

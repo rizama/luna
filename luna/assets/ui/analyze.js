@@ -1040,6 +1040,10 @@
     $('anMergeHint').hidden = !(merged && count < 2);
     $('anRenderBtn').disabled = count === 0 || !!state.renderPoll || (merged && count < 2);
     renderMergeQueue();
+    renderHeadlineTitles();
+    syncBrandingValues();
+    updateBrandingSummary();
+    updateBrandingPreview();
   }
 
   function setRenderProgress(percent, status, isError) {
@@ -1076,6 +1080,15 @@
       var title = $('anCompilationTitle').value.trim();
       if (title) payload.compilation_title = title;
     }
+    var brandError = brandingValidationError();
+    if (brandError) {
+      if (branding.open) setBrandingError(brandError);
+      toast(brandError, 'error');
+      return;
+    }
+    setBrandingError('');
+    var brandingBody = brandingPayload();
+    if (brandingBody) payload.branding = brandingBody;
     var button = $('anRenderBtn');
     button.disabled = true;
     $('anRenderResults').hidden = true;
@@ -1137,6 +1150,9 @@
   function renderRenderResults(job) {
     var host = $('anRenderResults');
     while (host.firstChild) host.removeChild(host.firstChild);
+    if (job.branding_applied) {
+      host.appendChild(el('span', { className: 'an-render-info', text: 'Branding applied' }));
+    }
     var results = Array.isArray(job.results) ? job.results : [];
     results.forEach(function (result) {
       var link = el('a', {
@@ -1396,6 +1412,1099 @@
     }
   }
 
+  /* ---------------- branding & audio (P2) ---------------- */
+
+  var BRANDING_KEY = 'luna_analyze_branding_v1';
+  var ASSET_SPECS = {
+    watermark: {
+      bytes: 5 * 1024 * 1024,
+      ext: /\.(png|webp|jpe?g)$/i,
+      url: '/api/analyze/assets/watermark'
+    },
+    sfx: {
+      bytes: 5 * 1024 * 1024,
+      ext: /\.(mp3|wav|m4a|ogg)$/i,
+      url: '/api/analyze/assets/sfx'
+    },
+    fonts: {
+      bytes: 10 * 1024 * 1024,
+      ext: /\.(ttf|otf)$/i,
+      url: '/api/analyze/assets/fonts'
+    }
+  };
+  var WM_PRESETS = [
+    { id: 'top_left', icon: '\u2196', label: 'Top left' },
+    { id: 'top_center', icon: '\u2191', label: 'Top center' },
+    { id: 'top_right', icon: '\u2197', label: 'Top right' },
+    { id: 'middle_left', icon: '\u2190', label: 'Middle left' },
+    { id: 'center', icon: '\u00b7', label: 'Center' },
+    { id: 'middle_right', icon: '\u2192', label: 'Middle right' },
+    { id: 'bottom_left', icon: '\u2199', label: 'Bottom left' },
+    { id: 'bottom_center', icon: '\u2193', label: 'Bottom center' },
+    { id: 'bottom_right', icon: '\u2198', label: 'Bottom right' }
+  ];
+  var WM_PRESET_IDS = WM_PRESETS.map(function (preset) { return preset.id; }).concat(['custom']);
+  var TEXT_CASES = ['original', 'uppercase', 'capitalize', 'lowercase'];
+
+  function brandingDefaults() {
+    return {
+      headline: {
+        enabled: false,
+        prefix: '',
+        suffix: '',
+        duration_mode: '5s',
+        font_id: 'bundled:poppins_extrabold',
+        font_size: 48,
+        text_case: 'uppercase',
+        pos_x: 50,
+        pos_y: 14,
+        bg_style: 'pill_dark',
+        clip_titles: {}
+      },
+      watermark: {
+        enabled: false,
+        mode: 'image',
+        asset_id: '',
+        text: '',
+        font_id: 'bundled:montserrat_bold',
+        scale_pct: 18,
+        opacity_pct: 70,
+        preset: 'top_right',
+        pos_x: 88,
+        pos_y: 8
+      },
+      audio: {
+        voice_volume_pct: 100,
+        hook_sfx_enabled: false,
+        hook_sfx_asset_id: '',
+        hook_sfx_volume_pct: 100
+      },
+      subtitle: {
+        enabled: true,
+        offset_seconds: 0,
+        text_case: 'original',
+        font_id: '',
+        font_size: 56,
+        pos_y: 84
+      },
+      filename: { prefix: '', suffix: '' }
+    };
+  }
+
+  var branding = {
+    open: false,
+    assetsOk: false,
+    assets: { fonts: [], watermarks: [], sfx: [] },
+    families: {},
+    fontLoads: {},
+    desiredFonts: { headline: 'bundled:poppins_extrabold', watermark: 'bundled:montserrat_bold', subtitle: '' },
+    wmAssetId: '',
+    wmPreset: 'top_right',
+    sfxAssetId: '',
+    clipTitles: {},
+    titlesSig: ''
+  };
+
+  function clearNode(node) {
+    if (!node) return;
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function readEnum(id, allowed, fallback) {
+    var node = $(id);
+    var value = node ? node.value : '';
+    return allowed.indexOf(value) !== -1 ? value : fallback;
+  }
+
+  function readRange(id, min, max, fallback) {
+    var node = $(id);
+    var value = Number(node && node.value);
+    if (!isFinite(value)) value = fallback;
+    return clamp(value, min, max);
+  }
+
+  function readText(id, maxLength) {
+    var node = $(id);
+    var value = node ? String(node.value || '') : '';
+    return value.slice(0, maxLength);
+  }
+
+  function readBrandingConfig() {
+    var cfg = brandingDefaults();
+    cfg.headline = {
+      enabled: !!($('anBrHeadlineEnabled') && $('anBrHeadlineEnabled').checked),
+      prefix: readText('anBrHeadlinePrefix', 40),
+      suffix: readText('anBrHeadlineSuffix', 40),
+      duration_mode: readEnum('anBrHeadlineDuration', ['5s', '10s', 'entire'], '5s'),
+      font_id: readFontId('anBrHeadlineFont', branding.desiredFonts.headline),
+      font_size: Math.round(readRange('anBrHeadlineSize', 24, 96, 48)),
+      text_case: readEnum('anBrHeadlineCase', TEXT_CASES, 'uppercase'),
+      pos_x: readRange('anBrHeadlinePosX', 0, 100, 50),
+      pos_y: readRange('anBrHeadlinePosY', 0, 100, 14),
+      bg_style: readEnum('anBrHeadlineBg', ['pill_dark', 'pill_light', 'none'], 'pill_dark'),
+      clip_titles: Object.assign({}, branding.clipTitles)
+    };
+    cfg.watermark = {
+      enabled: !!($('anBrWmEnabled') && $('anBrWmEnabled').checked),
+      mode: readWatermarkMode(),
+      asset_id: branding.wmAssetId,
+      text: readText('anBrWmText', 60),
+      font_id: readFontId('anBrWmFont', branding.desiredFonts.watermark),
+      scale_pct: readRange('anBrWmScale', 5, 50, 18),
+      opacity_pct: Math.round(readRange('anBrWmOpacity', 10, 100, 70)),
+      preset: WM_PRESET_IDS.indexOf(branding.wmPreset) !== -1 ? branding.wmPreset : 'top_right',
+      pos_x: readRange('anBrWmPosX', 0, 100, 88),
+      pos_y: readRange('anBrWmPosY', 0, 100, 8)
+    };
+    cfg.audio = {
+      voice_volume_pct: Math.round(readRange('anBrVoiceVolume', 0, 200, 100)),
+      hook_sfx_enabled: !!($('anBrSfxEnabled') && $('anBrSfxEnabled').checked),
+      hook_sfx_asset_id: branding.sfxAssetId,
+      hook_sfx_volume_pct: Math.round(readRange('anBrSfxVolume', 0, 150, 100))
+    };
+    cfg.subtitle = {
+      enabled: !!($('anBrSubEnabled') && $('anBrSubEnabled').checked),
+      offset_seconds: Math.round(readRange('anBrSubOffset', -2, 2, 0) * 100) / 100,
+      text_case: readEnum('anBrSubCase', TEXT_CASES, 'original'),
+      font_id: readFontId('anBrSubFont', branding.desiredFonts.subtitle, true),
+      font_size: Math.round(readRange('anBrSubSize', 20, 96, 56)),
+      pos_y: readRange('anBrSubPosY', 10, 95, 84)
+    };
+    cfg.filename = {
+      prefix: readText('anBrFilePrefix', 40),
+      suffix: readText('anBrFileSuffix', 40)
+    };
+    return cfg;
+  }
+
+  function readWatermarkMode() {
+    var text = $('anBrWmModeText');
+    return text && text.checked ? 'text' : 'image';
+  }
+
+  function readFontId(id, fallback, allowEmpty) {
+    var node = $(id);
+    var value = node ? String(node.value || '') : '';
+    if (value) return value;
+    if (allowEmpty && !fallback) return '';
+    return fallback || '';
+  }
+
+  function applyBrandingConfig(cfg) {
+    var value = Object.assign(brandingDefaults(), cfg || {});
+    var headline = Object.assign(brandingDefaults().headline, value.headline || {});
+    var watermark = Object.assign(brandingDefaults().watermark, value.watermark || {});
+    var audio = Object.assign(brandingDefaults().audio, value.audio || {});
+    var subtitle = Object.assign(brandingDefaults().subtitle, value.subtitle || {});
+    var filename = Object.assign(brandingDefaults().filename, value.filename || {});
+
+    $('anBrHeadlineEnabled').checked = !!headline.enabled;
+    $('anBrHeadlinePrefix').value = String(headline.prefix || '').slice(0, 40);
+    $('anBrHeadlineSuffix').value = String(headline.suffix || '').slice(0, 40);
+    $('anBrHeadlineDuration').value = headline.duration_mode || '5s';
+    if (!$('anBrHeadlineDuration').value) $('anBrHeadlineDuration').value = '5s';
+    $('anBrHeadlineSize').value = String(headline.font_size || 48);
+    $('anBrHeadlineCase').value = TEXT_CASES.indexOf(headline.text_case) !== -1 ? headline.text_case : 'uppercase';
+    $('anBrHeadlinePosX').value = String(headline.pos_x);
+    $('anBrHeadlinePosY').value = String(headline.pos_y);
+    $('anBrHeadlineBg').value = ['pill_dark', 'pill_light', 'none'].indexOf(headline.bg_style) !== -1
+      ? headline.bg_style
+      : 'pill_dark';
+    branding.desiredFonts.headline = headline.font_id || 'bundled:poppins_extrabold';
+    branding.clipTitles = {};
+    if (headline.clip_titles && typeof headline.clip_titles === 'object') {
+      Object.keys(headline.clip_titles).forEach(function (clipId) {
+        var custom = headline.clip_titles[clipId];
+        if (custom !== null && custom !== undefined && String(custom).trim() !== '') {
+          branding.clipTitles[clipId] = String(custom).slice(0, 180);
+        }
+      });
+    }
+
+    $('anBrWmEnabled').checked = !!watermark.enabled;
+    $('anBrWmModeImage').checked = watermark.mode !== 'text';
+    $('anBrWmModeText').checked = watermark.mode === 'text';
+    $('anBrWmText').value = String(watermark.text || '').slice(0, 60);
+    $('anBrWmScale').value = String(watermark.scale_pct);
+    $('anBrWmOpacity').value = String(watermark.opacity_pct);
+    $('anBrWmPosX').value = String(watermark.pos_x);
+    $('anBrWmPosY').value = String(watermark.pos_y);
+    branding.desiredFonts.watermark = watermark.font_id || 'bundled:montserrat_bold';
+    branding.wmAssetId = watermark.asset_id ? String(watermark.asset_id) : '';
+    branding.wmPreset = WM_PRESET_IDS.indexOf(watermark.preset) !== -1 ? watermark.preset : 'top_right';
+
+    $('anBrVoiceVolume').value = String(audio.voice_volume_pct);
+    $('anBrSfxEnabled').checked = !!audio.hook_sfx_enabled;
+    $('anBrSfxVolume').value = String(audio.hook_sfx_volume_pct);
+    branding.sfxAssetId = audio.hook_sfx_asset_id ? String(audio.hook_sfx_asset_id) : '';
+
+    $('anBrSubEnabled').checked = subtitle.enabled !== false;
+    $('anBrSubOffset').value = String(subtitle.offset_seconds);
+    $('anBrSubCase').value = TEXT_CASES.indexOf(subtitle.text_case) !== -1 ? subtitle.text_case : 'original';
+    $('anBrSubSize').value = String(subtitle.font_size || 56);
+    $('anBrSubPosY').value = String(subtitle.pos_y);
+    branding.desiredFonts.subtitle = subtitle.font_id ? String(subtitle.font_id) : '';
+
+    $('anBrFilePrefix').value = String(filename.prefix || '').slice(0, 40);
+    $('anBrFileSuffix').value = String(filename.suffix || '').slice(0, 40);
+  }
+
+  function saveBrandingConfig() {
+    try {
+      window.localStorage.setItem(BRANDING_KEY, JSON.stringify({
+        open: branding.open,
+        value: readBrandingConfig()
+      }));
+    } catch (_) {
+      /* storage may be unavailable */
+    }
+  }
+
+  function restoreBranding() {
+    var saved = null;
+    try {
+      saved = JSON.parse(window.localStorage.getItem(BRANDING_KEY) || 'null');
+    } catch (_) {
+      saved = null;
+    }
+    if (!saved || typeof saved !== 'object') {
+      applyBrandingConfig(brandingDefaults());
+      return;
+    }
+    branding.open = !!saved.open;
+    applyBrandingConfig(saved.value && typeof saved.value === 'object' ? saved.value : saved);
+  }
+
+  function normalizeFont(item) {
+    if (!item || typeof item !== 'object') return null;
+    var id = item.font_id || item.asset_id || item.id;
+    if (!id) return null;
+    var key = String(id);
+    var builtin = !!item.builtin;
+    var url = typeof item.url === 'string' ? item.url : '';
+    if (!url && !builtin) url = '/api/analyze/assets/fonts/' + encodeURIComponent(key) + '/file';
+    return {
+      id: key,
+      name: String(item.name || item.label || item.filename || key),
+      builtin: builtin,
+      url: url,
+      filename: item.filename ? String(item.filename) : ''
+    };
+  }
+
+  function normalizeWatermark(item) {
+    if (!item || typeof item !== 'object') return null;
+    var id = item.asset_id || item.id;
+    if (!id) return null;
+    var key = String(id);
+    return {
+      id: key,
+      filename: String(item.filename || key),
+      width: Number(item.width) || 0,
+      height: Number(item.height) || 0,
+      url: typeof item.url === 'string' && item.url
+        ? item.url
+        : '/api/analyze/assets/watermark/' + encodeURIComponent(key) + '/file'
+    };
+  }
+
+  function normalizeSfx(item) {
+    if (!item || typeof item !== 'object') return null;
+    var id = item.asset_id || item.id;
+    if (!id) return null;
+    var key = String(id);
+    return {
+      id: key,
+      filename: String(item.filename || key),
+      duration: Number(item.duration) || 0,
+      url: '/api/analyze/assets/sfx/' + encodeURIComponent(key) + '/file'
+    };
+  }
+
+  function normalizeAssets(data) {
+    var source = data && typeof data === 'object' ? data : {};
+    function mapList(list, mapper) {
+      return (Array.isArray(list) ? list : []).map(mapper).filter(Boolean);
+    }
+    return {
+      fonts: mapList(source.fonts, normalizeFont),
+      watermarks: mapList(source.watermarks, normalizeWatermark),
+      sfx: mapList(source.sfx, normalizeSfx)
+    };
+  }
+
+  async function loadBrandingAssets() {
+    try {
+      var data = await api('/api/analyze/assets');
+      branding.assets = normalizeAssets(data);
+      branding.assetsOk = true;
+    } catch (error) {
+      branding.assetsOk = false;
+    }
+    if (branding.assetsOk) {
+      if (branding.wmAssetId && !findAsset('watermarks', branding.wmAssetId)) {
+        branding.wmAssetId = '';
+        $('anBrWmEnabled').checked = false;
+      }
+      if (branding.sfxAssetId && !findAsset('sfx', branding.sfxAssetId)) {
+        branding.sfxAssetId = '';
+        $('anBrSfxEnabled').checked = false;
+      }
+      saveBrandingConfig();
+    }
+    renderFontSelects();
+    renderWatermarkList();
+    renderSfxList();
+    renderFontList();
+    syncBrandingValues();
+    updateBrandingPreview();
+    updateBrandingSummary();
+  }
+
+  function findAsset(kind, id) {
+    var list = branding.assets[kind] || [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i].id === id) return list[i];
+    }
+    return null;
+  }
+
+  function fillFontSelect(id, desired, allowEmpty) {
+    var select = $(id);
+    if (!select) return;
+    clearNode(select);
+    if (allowEmpty) {
+      var empty = el('option', { text: 'Luna default' });
+      empty.value = '';
+      select.appendChild(empty);
+    }
+    branding.assets.fonts.forEach(function (font) {
+      var option = el('option', { text: font.name + (font.builtin ? ' (bundled)' : '') });
+      option.value = font.id;
+      select.appendChild(option);
+    });
+    var value = desired || '';
+    var found = false;
+    for (var i = 0; i < select.options.length; i += 1) {
+      if (select.options[i].value === value) found = true;
+    }
+    if (!found) {
+      value = allowEmpty ? '' : (select.options.length ? select.options[0].value : '');
+    }
+    select.value = value;
+    if (value) branding.desiredFonts[fontKeyFor(id)] = value;
+  }
+
+  function fontKeyFor(selectId) {
+    if (selectId === 'anBrHeadlineFont') return 'headline';
+    if (selectId === 'anBrWmFont') return 'watermark';
+    return 'subtitle';
+  }
+
+  function renderFontSelects() {
+    fillFontSelect('anBrHeadlineFont', branding.desiredFonts.headline, false);
+    fillFontSelect('anBrWmFont', branding.desiredFonts.watermark, false);
+    fillFontSelect('anBrSubFont', branding.desiredFonts.subtitle, true);
+  }
+
+  async function ensureFont(fontId) {
+    if (!fontId || !window.FontFace || !document.fonts) return null;
+    if (branding.families[fontId]) return branding.families[fontId];
+    var font = findAsset('fonts', fontId);
+    if (!font || !font.url) return null;
+    if (branding.fontLoads[fontId]) return branding.fontLoads[fontId];
+    var family = 'anbr_' + fontId.replace(/[^a-zA-Z0-9]+/g, '_');
+    branding.fontLoads[fontId] = (async function () {
+      try {
+        var face = new FontFace(family, 'url("' + font.url.replace(/"/g, '%22') + '")');
+        await face.load();
+        document.fonts.add(face);
+        branding.families[fontId] = family;
+        return family;
+      } catch (_) {
+        return null;
+      }
+    })();
+    return branding.fontLoads[fontId];
+  }
+
+  function applyFontToNode(node, fontId) {
+    if (!node) return;
+    var family = fontId ? branding.families[fontId] : null;
+    node.style.fontFamily = family ? '"' + family + '", sans-serif' : '';
+    if (fontId) {
+      ensureFont(fontId).then(function (loaded) {
+        if (loaded && node.style.fontFamily.indexOf(loaded) === -1) {
+          node.style.fontFamily = '"' + loaded + '", sans-serif';
+        }
+      });
+    }
+  }
+
+  function renderWatermarkList() {
+    var host = $('anBrWmList');
+    if (!host) return;
+    clearNode(host);
+    var list = branding.assets.watermarks;
+    $('anBrWmEmpty').hidden = list.length > 0;
+    list.forEach(function (asset) {
+      var active = asset.id === branding.wmAssetId;
+      var item = el('div', { className: 'an-asset-item' });
+      item.setAttribute('data-active', String(active));
+      item.appendChild(el('span', { className: 'an-asset-name', text: asset.filename }));
+      if (asset.width && asset.height) {
+        item.appendChild(el('span', { className: 'an-asset-meta', text: asset.width + '\u00d7' + asset.height }));
+      }
+      var useBtn = el('button', { className: 'an-asset-btn', text: active ? 'Selected' : 'Use' });
+      useBtn.type = 'button';
+      useBtn.setAttribute('aria-pressed', String(active));
+      useBtn.setAttribute('aria-label', 'Use ' + asset.filename + ' as watermark');
+      useBtn.addEventListener('click', function () {
+        branding.wmAssetId = asset.id;
+        branding.wmPreset = branding.wmPreset || 'top_right';
+        saveBrandingConfig();
+        renderWatermarkList();
+        syncBrandingValues();
+        updateBrandingPreview();
+        updateBrandingSummary();
+      });
+      item.appendChild(useBtn);
+      item.appendChild(assetDeleteButton('watermark', asset.id, asset.filename, function () {
+        if (branding.wmAssetId === asset.id) {
+          branding.wmAssetId = '';
+          $('anBrWmEnabled').checked = false;
+        }
+      }));
+      host.appendChild(item);
+    });
+  }
+
+  function renderSfxList() {
+    var host = $('anBrSfxList');
+    if (!host) return;
+    clearNode(host);
+    var list = branding.assets.sfx;
+    $('anBrSfxEmpty').hidden = list.length > 0;
+    list.forEach(function (asset) {
+      var active = asset.id === branding.sfxAssetId;
+      var item = el('div', { className: 'an-asset-item' });
+      item.setAttribute('data-active', String(active));
+      item.appendChild(el('span', { className: 'an-asset-name', text: asset.filename }));
+      if (asset.duration) {
+        item.appendChild(el('span', { className: 'an-asset-meta', text: asset.duration.toFixed(2) + 's' }));
+      }
+      var playBtn = el('button', { className: 'an-asset-btn', text: 'Preview' });
+      playBtn.type = 'button';
+      playBtn.setAttribute('aria-label', 'Preview ' + asset.filename);
+      playBtn.addEventListener('click', function () {
+        var player = $('anBrSfxPlayer');
+        player.hidden = false;
+        player.src = asset.url;
+        player.play().catch(function () {
+          toast('Press play to hear the SFX.', 'error');
+        });
+      });
+      item.appendChild(playBtn);
+      var useBtn = el('button', { className: 'an-asset-btn', text: active ? 'Selected' : 'Use' });
+      useBtn.type = 'button';
+      useBtn.setAttribute('aria-pressed', String(active));
+      useBtn.setAttribute('aria-label', 'Use ' + asset.filename + ' as hook SFX');
+      useBtn.addEventListener('click', function () {
+        branding.sfxAssetId = asset.id;
+        $('anBrSfxEnabled').checked = true;
+        saveBrandingConfig();
+        renderSfxList();
+        syncBrandingValues();
+        updateBrandingSummary();
+      });
+      item.appendChild(useBtn);
+      item.appendChild(assetDeleteButton('sfx', asset.id, asset.filename, function () {
+        if (branding.sfxAssetId === asset.id) {
+          branding.sfxAssetId = '';
+          $('anBrSfxEnabled').checked = false;
+        }
+      }));
+      host.appendChild(item);
+    });
+  }
+
+  function renderFontList() {
+    var host = $('anBrFontList');
+    if (!host) return;
+    clearNode(host);
+    branding.assets.fonts.forEach(function (font) {
+      var item = el('div', { className: 'an-asset-item' });
+      item.appendChild(el('span', { className: 'an-asset-name', text: font.name }));
+      item.appendChild(el('span', {
+        className: 'an-asset-tag',
+        text: font.builtin ? 'Bundled' : 'Custom'
+      }));
+      if (!font.builtin) {
+        item.appendChild(assetDeleteButton('fonts', font.id, font.name, function () {
+          Object.keys(branding.desiredFonts).forEach(function (key) {
+            if (branding.desiredFonts[key] === font.id) branding.desiredFonts[key] = '';
+          });
+        }));
+      }
+      host.appendChild(item);
+    });
+  }
+
+  function assetDeleteButton(kind, assetId, label, onDone) {
+    var button = el('button', { className: 'an-asset-btn an-asset-btn-danger', text: 'Remove' });
+    button.type = 'button';
+    button.setAttribute('aria-label', 'Remove ' + label);
+    button.addEventListener('click', async function () {
+      if (!window.confirm('Remove ' + label + '?')) return;
+      button.disabled = true;
+      try {
+        await api('/api/analyze/assets/' + kind + '/' + encodeURIComponent(assetId), { method: 'DELETE' });
+        if (typeof onDone === 'function') onDone();
+        saveBrandingConfig();
+        await loadBrandingAssets();
+        updateBrandingPreview();
+        toast('Asset removed.');
+      } catch (error) {
+        button.disabled = false;
+        toast(error.message || 'Could not remove that asset.', 'error');
+      }
+    });
+    return button;
+  }
+
+  function renderWatermarkPresets() {
+    var host = $('anBrWmPresets');
+    clearNode(host);
+    WM_PRESETS.forEach(function (preset) {
+      var button = el('button', { className: 'an-brpreset', text: preset.icon });
+      button.type = 'button';
+      button.setAttribute('data-wm-preset', preset.id);
+      button.setAttribute('aria-label', preset.label);
+      button.setAttribute('aria-pressed', 'false');
+      button.title = preset.label;
+      button.addEventListener('click', function () {
+        branding.wmPreset = preset.id;
+        saveBrandingConfig();
+        syncBrandingValues();
+        updateBrandingPreview();
+      });
+      host.appendChild(button);
+    });
+    var custom = el('button', { className: 'an-brpreset an-brpreset-custom', text: 'Custom position' });
+    custom.type = 'button';
+    custom.setAttribute('data-wm-preset', 'custom');
+    custom.setAttribute('aria-pressed', 'false');
+    custom.addEventListener('click', function () {
+      branding.wmPreset = 'custom';
+      saveBrandingConfig();
+      syncBrandingValues();
+      updateBrandingPreview();
+    });
+    host.appendChild(custom);
+  }
+
+  function syncBrandingValues() {
+    var cfg = readBrandingConfig();
+    $('anBrHeadlineSizeVal').textContent = String(cfg.headline.font_size);
+    $('anBrHeadlinePosXVal').textContent = String(Math.round(cfg.headline.pos_x));
+    $('anBrHeadlinePosYVal').textContent = String(Math.round(cfg.headline.pos_y));
+    $('anBrWmScaleVal').textContent = Math.round(cfg.watermark.scale_pct) + '%';
+    $('anBrWmOpacityVal').textContent = Math.round(cfg.watermark.opacity_pct) + '%';
+    $('anBrWmPosXVal').textContent = String(Math.round(cfg.watermark.pos_x));
+    $('anBrWmPosYVal').textContent = String(Math.round(cfg.watermark.pos_y));
+    $('anBrVoiceVolumeVal').textContent = Math.round(cfg.audio.voice_volume_pct) + '%';
+    $('anBrSfxVolumeVal').textContent = Math.round(cfg.audio.hook_sfx_volume_pct) + '%';
+    $('anBrSubOffsetVal').textContent = (cfg.subtitle.offset_seconds >= 0 ? '+' : '') +
+      cfg.subtitle.offset_seconds.toFixed(2) + 's';
+    $('anBrSubSizeVal').textContent = String(cfg.subtitle.font_size);
+    $('anBrSubPosYVal').textContent = String(Math.round(cfg.subtitle.pos_y));
+
+    var isText = cfg.watermark.mode === 'text';
+    $('anBrWmImageFields').hidden = isText;
+    $('anBrWmTextFields').hidden = !isText;
+    $('anBrWmCustom').hidden = cfg.watermark.preset !== 'custom';
+
+    Array.prototype.forEach.call($('anBrWmPresets').querySelectorAll('[data-wm-preset]'), function (button) {
+      var id = button.getAttribute('data-wm-preset');
+      button.setAttribute('aria-pressed', String(id === cfg.watermark.preset));
+    });
+
+    updateFileNamePreview(cfg);
+  }
+
+  function safeNamePart(value) {
+    return String(value || '')
+      .replace(/[\\/:*?"<>|]/g, '')
+      .replace(/\.\./g, '')
+      .trim()
+      .slice(0, 40);
+  }
+
+  function slugify(value, fallback) {
+    var slug = String(value || '')
+      .replace(/[^A-Za-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 60);
+    return slug || fallback;
+  }
+
+  function updateFileNamePreview(cfg) {
+    var prefix = safeNamePart(cfg.filename.prefix);
+    var suffix = safeNamePart(cfg.filename.suffix);
+    var name;
+    if (state.renderMode === 'merged') {
+      var title = $('anCompilationTitle').value.trim() || 'compilation';
+      name = prefix + slugify(title, 'compilation') + suffix + '.mp4';
+    } else {
+      var clips = selectedClips();
+      var first = clips[0] || (state.analysis && state.analysis.clips ? state.analysis.clips[0] : null);
+      var clipTitle = first ? (first.title || 'highlight') : 'highlight';
+      name = prefix + '01_' + slugify(clipTitle, 'highlight') + suffix + '.mp4';
+    }
+    $('anBrFileNamePreview').textContent = name;
+  }
+
+  function transformCase(text, mode) {
+    var value = String(text || '');
+    if (mode === 'uppercase') return value.toUpperCase();
+    if (mode === 'lowercase') return value.toLowerCase();
+    if (mode === 'capitalize') {
+      return value.replace(/(^|[\s\-])([a-z])/g, function (_, space, letter) {
+        return space + letter.toUpperCase();
+      });
+    }
+    return value;
+  }
+
+  function previewFrameSize() {
+    var stage = $('anBrandingPreview');
+    var width = stage ? stage.clientWidth : 0;
+    if (!width) width = 244;
+    var height = stage ? stage.clientHeight : 0;
+    if (!height) height = 434;
+    return { width: width, height: height };
+  }
+
+  function originalRatio() {
+    var analysis = state.analysis || {};
+    var width = Number(analysis.width || analysis.video_width || 0);
+    var height = Number(analysis.height || analysis.video_height || 0);
+    if (width > 0 && height > 0) return width + ' / ' + height;
+    return '16 / 9';
+  }
+
+  function headlinePreviewText(cfg) {
+    var title = '';
+    if (state.renderMode === 'merged') {
+      title = $('anCompilationTitle').value.trim() || 'Compilation title';
+    } else {
+      var clips = selectedClips();
+      var clip = clips[0] || (state.analysis && state.analysis.clips ? state.analysis.clips[0] : null);
+      if (clip) {
+        var custom = cfg.headline.clip_titles[clip.clip_id];
+        title = custom !== undefined && String(custom).trim() !== '' ? String(custom) : (clip.title || '');
+      }
+    }
+    if (!title) title = 'Your hook headline';
+    return cfg.headline.prefix + title + cfg.headline.suffix;
+  }
+
+  function watermarkAnchor(preset) {
+    var map = {
+      top_left: [4, 4, '0%', '0%'],
+      top_center: [50, 4, '-50%', '0%'],
+      top_right: [96, 4, '-100%', '0%'],
+      middle_left: [4, 50, '0%', '-50%'],
+      center: [50, 50, '-50%', '-50%'],
+      middle_right: [96, 50, '-100%', '-50%'],
+      bottom_left: [4, 96, '0%', '-100%'],
+      bottom_center: [50, 96, '-50%', '-100%'],
+      bottom_right: [96, 96, '-100%', '-100%']
+    };
+    return map[preset] || map.top_right;
+  }
+
+  function updateBrandingPreview() {
+    var stage = $('anBrandingPreview');
+    if (!stage) return;
+    var cfg = readBrandingConfig();
+    var ratioValue = $('anAspectRatio') ? $('anAspectRatio').value : '9:16';
+    var ratioCss = {
+      '9:16': '9 / 16',
+      '3:4': '3 / 4',
+      '1:1': '1 / 1',
+      '16:9': '16 / 9'
+    }[ratioValue] || originalRatio();
+    stage.style.aspectRatio = ratioCss;
+    $('anBrPreviewRatio').textContent = ratioValue === 'original' ? 'Original' : ratioValue;
+
+    var frame = previewFrameSize();
+    var unit = frame.width / 1080;
+
+    var headlineNode = $('anPreviewHeadline');
+    var headlineText = headlinePreviewText(cfg);
+    if (cfg.headline.enabled && headlineText.trim()) {
+      headlineNode.hidden = false;
+      headlineNode.textContent = transformCase(headlineText, cfg.headline.text_case);
+      headlineNode.setAttribute('data-bg', cfg.headline.bg_style);
+      headlineNode.style.left = cfg.headline.pos_x + '%';
+      headlineNode.style.top = cfg.headline.pos_y + '%';
+      headlineNode.style.fontSize = Math.max(8, cfg.headline.font_size * unit) + 'px';
+      applyFontToNode(headlineNode, cfg.headline.font_id);
+    } else {
+      headlineNode.hidden = true;
+    }
+
+    var wmNode = $('anPreviewWatermark');
+    var wmImg = $('anPreviewWatermarkImg');
+    var wm = cfg.watermark;
+    var showWm = wm.enabled;
+    var wmImage = showWm && wm.mode === 'image' && wm.asset_id ? findAsset('watermarks', wm.asset_id) : null;
+    if (showWm && wm.mode === 'image') {
+      wmNode.hidden = true;
+      if (wmImage) {
+        wmImg.hidden = false;
+        wmImg.src = wmImage.url;
+        wmImg.style.width = Math.max(10, frame.width * wm.scale_pct / 100) + 'px';
+        wmImg.style.height = 'auto';
+        wmImg.style.opacity = String(wm.opacity_pct / 100);
+        applyWatermarkPosition(wmImg, wm);
+      } else {
+        wmImg.hidden = true;
+      }
+    } else if (showWm && wm.mode === 'text' && wm.text.trim()) {
+      wmImg.hidden = true;
+      wmNode.hidden = false;
+      wmNode.textContent = wm.text.trim();
+      wmNode.style.fontSize = Math.max(7, frame.width * wm.scale_pct / 100 * 0.28) + 'px';
+      wmNode.style.opacity = String(wm.opacity_pct / 100);
+      applyWatermarkPosition(wmNode, wm);
+      applyFontToNode(wmNode, wm.font_id);
+    } else {
+      wmNode.hidden = true;
+      wmImg.hidden = true;
+    }
+
+    var subtitleNode = $('anPreviewSubtitle');
+    if (cfg.subtitle.enabled) {
+      subtitleNode.hidden = false;
+      subtitleNode.textContent = transformCase('This is how burned captions look', cfg.subtitle.text_case);
+      subtitleNode.style.top = cfg.subtitle.pos_y + '%';
+      subtitleNode.style.fontSize = Math.max(7, cfg.subtitle.font_size * unit) + 'px';
+      applyFontToNode(subtitleNode, cfg.subtitle.font_id);
+    } else {
+      subtitleNode.hidden = true;
+    }
+  }
+
+  function applyWatermarkPosition(node, wm) {
+    if (wm.preset === 'custom') {
+      node.style.left = wm.pos_x + '%';
+      node.style.top = wm.pos_y + '%';
+      node.style.transform = 'translate(-50%, -50%)';
+      return;
+    }
+    var anchor = watermarkAnchor(wm.preset);
+    node.style.left = anchor[0] + '%';
+    node.style.top = anchor[1] + '%';
+    node.style.transform = 'translate(' + anchor[2] + ', ' + anchor[3] + ')';
+  }
+
+  function updateBrandingSummary() {
+    var cfg = readBrandingConfig();
+    var parts = [];
+    if (cfg.headline.enabled) parts.push('Headline');
+    if (cfg.watermark.enabled) parts.push('Watermark');
+    if (cfg.audio.voice_volume_pct !== 100) parts.push('Voice ' + cfg.audio.voice_volume_pct + '%');
+    if (cfg.audio.hook_sfx_enabled) parts.push('Hook SFX');
+    if (brandingSubtitleChanged(cfg.subtitle)) parts.push('Subtitles');
+    if (cfg.filename.prefix || cfg.filename.suffix) parts.push('Filenames');
+    $('anBrandingSummary').textContent = parts.length ? parts.join(' · ') : 'Off';
+  }
+
+  function brandingSubtitleChanged(subtitle) {
+    return subtitle.enabled !== true ||
+      Number(subtitle.offset_seconds) !== 0 ||
+      subtitle.text_case !== 'original' ||
+      (subtitle.font_id && subtitle.font_id !== 'bundled:montserrat_bold') ||
+      Number(subtitle.font_size) !== 56 ||
+      Number(subtitle.pos_y) !== 84;
+  }
+
+  function renderHeadlineTitles(force) {
+    var clips = selectedClips();
+    var signature = state.renderMode + '|' + state.selectedOrder.join(',');
+    if (!force && branding.titlesSig === signature) return;
+    branding.titlesSig = signature;
+
+    var host = $('anBrHeadlineTitles');
+    clearNode(host);
+    $('anBrHeadlineTitlesEmpty').hidden = clips.length > 0;
+    clips.forEach(function (clip, index) {
+      var wrap = el('label', { className: 'an-brtitle-item' });
+      wrap.appendChild(el('span', {
+        className: 'an-brtitle-label',
+        text: (index + 1) + '. ' + (clip.title || 'Highlight')
+      }));
+      var input = el('input', { className: 'an-input' });
+      input.type = 'text';
+      input.maxLength = 180;
+      input.value = branding.clipTitles[clip.clip_id] !== undefined
+        ? branding.clipTitles[clip.clip_id]
+        : (clip.title || '');
+      input.placeholder = clip.title || 'Headline override';
+      input.setAttribute('aria-label', 'Headline for clip ' + (clip.title || index + 1));
+      input.addEventListener('input', function () {
+        branding.clipTitles[clip.clip_id] = input.value.slice(0, 180);
+        saveBrandingConfig();
+        updateBrandingPreview();
+      });
+      wrap.appendChild(input);
+      host.appendChild(wrap);
+    });
+  }
+
+  function brandingValidationError() {
+    var cfg = readBrandingConfig();
+    if (cfg.watermark.enabled) {
+      if (cfg.watermark.mode === 'image' && !cfg.watermark.asset_id) {
+        return 'Choose a watermark logo or switch to text.';
+      }
+      if (cfg.watermark.mode === 'text' && !cfg.watermark.text.trim()) {
+        return 'Enter a watermark handle or switch to a logo.';
+      }
+    }
+    if (cfg.audio.hook_sfx_enabled && !cfg.audio.hook_sfx_asset_id) {
+      return 'Choose a hook SFX or turn it off.';
+    }
+    if (cfg.headline.enabled && state.selectedOrder.length === 0) {
+      return 'Select at least one clip before rendering a headline banner.';
+    }
+    return null;
+  }
+
+  function brandingPayload() {
+    var cfg = readBrandingConfig();
+    var payload = {};
+    var active = false;
+
+    if (cfg.headline.enabled) {
+      payload.headline = {
+        enabled: true,
+        prefix: cfg.headline.prefix,
+        suffix: cfg.headline.suffix,
+        duration_mode: cfg.headline.duration_mode,
+        font_id: cfg.headline.font_id,
+        font_size: cfg.headline.font_size,
+        text_case: cfg.headline.text_case,
+        pos_x: cfg.headline.pos_x,
+        pos_y: cfg.headline.pos_y,
+        bg_style: cfg.headline.bg_style
+      };
+      var titles = {};
+      selectedClips().forEach(function (clip) {
+        var custom = cfg.headline.clip_titles[clip.clip_id];
+        if (custom !== undefined && String(custom).trim() !== '' &&
+          String(custom).trim() !== String(clip.title || '').trim()) {
+          titles[clip.clip_id] = String(custom).trim().slice(0, 180);
+        }
+      });
+      if (state.renderMode !== 'merged' && Object.keys(titles).length) {
+        payload.headline.clip_titles = titles;
+      }
+      active = true;
+    }
+
+    if (cfg.watermark.enabled) {
+      payload.watermark = {
+        enabled: true,
+        mode: cfg.watermark.mode,
+        asset_id: cfg.watermark.asset_id,
+        text: cfg.watermark.mode === 'text' ? cfg.watermark.text : '',
+        font_id: cfg.watermark.font_id,
+        scale_pct: cfg.watermark.scale_pct,
+        opacity_pct: cfg.watermark.opacity_pct,
+        preset: cfg.watermark.preset,
+        pos_x: cfg.watermark.pos_x,
+        pos_y: cfg.watermark.pos_y
+      };
+      active = true;
+    }
+
+    if (cfg.audio.voice_volume_pct !== 100 || cfg.audio.hook_sfx_enabled) {
+      payload.audio = {
+        voice_volume_pct: cfg.audio.voice_volume_pct,
+        hook_sfx_enabled: cfg.audio.hook_sfx_enabled,
+        hook_sfx_asset_id: cfg.audio.hook_sfx_asset_id,
+        hook_sfx_volume_pct: cfg.audio.hook_sfx_volume_pct
+      };
+      active = true;
+    }
+
+    if (brandingSubtitleChanged(cfg.subtitle)) {
+      payload.subtitle = {
+        enabled: cfg.subtitle.enabled,
+        offset_seconds: cfg.subtitle.offset_seconds,
+        text_case: cfg.subtitle.text_case,
+        font_id: cfg.subtitle.font_id,
+        font_size: cfg.subtitle.font_size,
+        pos_y: cfg.subtitle.pos_y
+      };
+      active = true;
+    }
+
+    var prefix = safeNamePart(cfg.filename.prefix);
+    var suffix = safeNamePart(cfg.filename.suffix);
+    if (prefix || suffix) {
+      payload.filename = { prefix: prefix, suffix: suffix };
+      active = true;
+    }
+
+    return active ? payload : null;
+  }
+
+  function setBrandingError(message) {
+    var node = $('anBrError');
+    node.textContent = message || '';
+    node.hidden = !message;
+  }
+
+  async function uploadBrandingAsset(kind, file) {
+    var spec = ASSET_SPECS[kind];
+    if (!spec || !file) return;
+    if (!spec.ext.test(file.name)) {
+      var label = kind === 'fonts' ? '.ttf or .otf' : kind === 'sfx' ? 'MP3, WAV, M4A, or OGG' : 'PNG, WebP, or JPG';
+      toast('Unsupported format. Use ' + label + '.', 'error');
+      return;
+    }
+    if (file.size > spec.bytes) {
+      toast('File is larger than the ' + Math.round(spec.bytes / (1024 * 1024)) + ' MB limit.', 'error');
+      return;
+    }
+    var buttonId = kind === 'watermark' ? 'anBrWmUploadBtn' : kind === 'sfx' ? 'anBrSfxUploadBtn' : 'anBrFontUploadBtn';
+    var inputId = kind === 'watermark' ? 'anBrWmFileInput' : kind === 'sfx' ? 'anBrSfxFileInput' : 'anBrFontFileInput';
+    var button = $(buttonId);
+    var original = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Uploading...';
+    try {
+      var response = await fetch(spec.url + '?filename=' + encodeURIComponent(file.name), {
+        method: 'POST',
+        body: file
+      });
+      var data = null;
+      try {
+        data = await response.json();
+      } catch (_) {
+        data = null;
+      }
+      if (!response.ok) {
+        throw new Error((data && data.detail) || 'Upload failed (' + response.status + ')');
+      }
+      await loadBrandingAssets();
+      if (kind === 'watermark' && data && data.asset_id) {
+        branding.wmAssetId = String(data.asset_id);
+        if (!$('anBrWmEnabled').checked) $('anBrWmEnabled').checked = true;
+        $('anBrWmModeImage').checked = true;
+        renderWatermarkList();
+      } else if (kind === 'sfx' && data && data.asset_id) {
+        branding.sfxAssetId = String(data.asset_id);
+        if (!$('anBrSfxEnabled').checked) $('anBrSfxEnabled').checked = true;
+        renderSfxList();
+      }
+      if (kind === 'watermark' || kind === 'sfx') {
+        saveBrandingConfig();
+        syncBrandingValues();
+        updateBrandingPreview();
+        updateBrandingSummary();
+      }
+      toast(kind === 'fonts' ? 'Font uploaded.' : 'Asset uploaded.');
+    } catch (error) {
+      toast(error.message || 'Upload failed.', 'error');
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+      $(inputId).value = '';
+    }
+  }
+
+  function onBrandingChange() {
+    ['headline', 'watermark', 'subtitle'].forEach(function (key) {
+      var selectId = key === 'headline' ? 'anBrHeadlineFont' : key === 'watermark' ? 'anBrWmFont' : 'anBrSubFont';
+      var node = $(selectId);
+      if (node && node.value) branding.desiredFonts[key] = node.value;
+    });
+    saveBrandingConfig();
+    syncBrandingValues();
+    updateBrandingSummary();
+    updateBrandingPreview();
+  }
+
+  function toggleBranding(open) {
+    branding.open = !!open;
+    $('anBrandingBody').hidden = !branding.open;
+    $('anBrandingToggle').setAttribute('aria-expanded', String(branding.open));
+    saveBrandingConfig();
+    if (branding.open) {
+      updateBrandingPreview();
+      syncBrandingValues();
+    }
+  }
+
+  function initBranding() {
+    restoreBranding();
+    renderWatermarkPresets();
+    toggleBranding(branding.open);
+    syncBrandingValues();
+    renderHeadlineTitles(true);
+    updateBrandingSummary();
+    updateBrandingPreview();
+
+    $('anBrandingToggle').addEventListener('click', function () {
+      toggleBranding(!branding.open);
+    });
+    $('anBrandingPanel').addEventListener('input', onBrandingChange);
+    $('anBrandingPanel').addEventListener('change', onBrandingChange);
+
+    $('anBrWmUploadBtn').addEventListener('click', function () {
+      $('anBrWmFileInput').click();
+    });
+    $('anBrWmFileInput').addEventListener('change', function (event) {
+      var file = event.target.files && event.target.files[0];
+      if (file) uploadBrandingAsset('watermark', file);
+    });
+    $('anBrSfxUploadBtn').addEventListener('click', function () {
+      $('anBrSfxFileInput').click();
+    });
+    $('anBrSfxFileInput').addEventListener('change', function (event) {
+      var file = event.target.files && event.target.files[0];
+      if (file) uploadBrandingAsset('sfx', file);
+    });
+    $('anBrFontUploadBtn').addEventListener('click', function () {
+      $('anBrFontFileInput').click();
+    });
+    $('anBrFontFileInput').addEventListener('change', function (event) {
+      var file = event.target.files && event.target.files[0];
+      if (file) uploadBrandingAsset('fonts', file);
+    });
+
+    document.querySelectorAll('[data-nudge]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        var delta = Number(button.getAttribute('data-nudge'));
+        var input = $('anBrSubOffset');
+        var next = delta === 0 ? 0 : clamp(Number(input.value) + delta, -2, 2);
+        input.value = String(Math.round(next * 100) / 100);
+        onBrandingChange();
+      });
+    });
+
+    window.addEventListener('resize', function () {
+      updateBrandingPreview();
+    });
+
+    loadBrandingAssets();
+  }
+
   /* ---------------- events & init ---------------- */
 
   function initEvents() {
@@ -1429,6 +2538,14 @@
     $('anRenderMode').addEventListener('change', function (event) {
       state.renderMode = event.target.value === 'merged' ? 'merged' : 'individual';
       updateRenderBar();
+    });
+
+    $('anAspectRatio').addEventListener('change', function () {
+      updateBrandingPreview();
+    });
+    $('anCompilationTitle').addEventListener('input', function () {
+      updateFileNamePreview(readBrandingConfig());
+      updateBrandingPreview();
     });
 
     $('anJobCancelBtn').addEventListener('click', async function () {
@@ -1538,6 +2655,7 @@
     });
 
     initHeatmapEvents();
+    initBranding();
   }
 
   function init() {
