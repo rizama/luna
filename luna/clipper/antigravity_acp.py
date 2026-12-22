@@ -9,6 +9,7 @@ starts one child process, so a cancel or timeout can always tear it down cleanly
 """
 import json
 import os
+import queue
 import re
 import secrets
 import selectors
@@ -802,14 +803,38 @@ class _AcpClient:
         self.read_buf = bytearray()
         self.selector = None
         self.use_selector = False
+        self._read_queue: Optional["queue.Queue[bytes]"] = None
+        self._reader: Optional[threading.Thread] = None
         if proc.stdout is not None:
-            try:
-                self.selector = selectors.DefaultSelector()
-                self.selector.register(proc.stdout, selectors.EVENT_READ)
-                self.use_selector = True
-            except (OSError, ValueError):
-                self.selector = None
-                self.use_selector = False
+            if os.name != "nt":
+                try:
+                    self.selector = selectors.DefaultSelector()
+                    self.selector.register(proc.stdout, selectors.EVENT_READ)
+                    self.use_selector = True
+                except (OSError, ValueError):
+                    self.selector = None
+                    self.use_selector = False
+            if not self.use_selector:
+                self._read_queue = queue.Queue()
+                self._reader = threading.Thread(
+                    target=self._pump_stdout,
+                    args=(proc.stdout, self._read_queue),
+                    daemon=True,
+                )
+                self._reader.start()
+
+    @staticmethod
+    def _pump_stdout(stream: Any, out_queue: "queue.Queue[bytes]") -> None:
+        read1 = getattr(stream, "read1", None)
+        try:
+            while True:
+                chunk = read1(4096) if callable(read1) else stream.read(4096)
+                if not chunk:
+                    out_queue.put(b"")
+                    break
+                out_queue.put(chunk)
+        except Exception:
+            out_queue.put(b"")
 
     def close(self) -> None:
         if self.selector is not None:
@@ -884,10 +909,12 @@ class _AcpClient:
                 raise AntigravityError("Antigravity ACP timed out.")
             read1 = getattr(self.proc.stdout, "read1", None)
             if not self.use_selector:
-                time.sleep(min(0.02, remaining))
-                if self.cancel_event is not None and self.cancel_event.is_set():
-                    raise RuntimeError("CANCELLED_BY_USER")
-                chunk = read1(4096) if callable(read1) else self.proc.stdout.read(4096)
+                if self._read_queue is None:
+                    raise AntigravityError("ACP session has no stdout pipe.")
+                try:
+                    chunk = self._read_queue.get(timeout=min(0.2, remaining))
+                except queue.Empty:
+                    continue
             else:
                 if not self.selector.select(timeout=min(0.2, remaining)):
                     continue
