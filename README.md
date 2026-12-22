@@ -210,7 +210,7 @@ Without Docker, launch with `.\start.bat`, `./start.sh`, or `npm start`. With Do
 No. Video downloads, 320 kbps MP3 extraction, and Manual Video Trimmer work with zero API keys.
 
 **Which AI providers are supported?**
-Fresh setups support zero-API local clipping out of the box (no cloud AI keys required: `Local (No API Key)` for scoring + `Auto (YouTube Captions First)` for captions). When cloud keys are configured, Luna supports Gemini (`3.8/3.7/3.6/3.5`) or any OpenAI-compatible endpoint (auto-loading `/models` dynamically), and transcription via Groq Whisper, ElevenLabs Scribe, Gemini, or local Faster-Whisper. All provider, theme, and navigation layout preferences persist in `.env`.
+Fresh setups support zero-API local clipping out of the box (no cloud AI keys required: `Local (No API Key)` for scoring + `Auto (YouTube Captions First)` for captions). When cloud keys are configured, Luna supports Gemini (`3.8/3.7/3.6/3.5`) or any OpenAI-compatible endpoint (auto-loading `/models` dynamically), as well as Antigravity CLI (ACP) as an opt-in provider (installable from **Settings > AI Providers** when `agy` is not installed), and transcription via Groq Whisper, ElevenLabs Scribe, Gemini, or local Faster-Whisper. `ANTIGRAVITY_*` options in `.env` are optional and saved automatically from **Settings > AI Providers** (including the opt-in CLI install). All provider, theme, and navigation layout preferences persist in `.env`.
 
 **Where are my files stored?**
 Temporary downloads go to `output/`. Workspace uses `MEDIA_STORAGE_DIR` when set, defaulting to `D:\Luna-Media` on Windows and `output/` on macOS and Linux.
