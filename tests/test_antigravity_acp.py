@@ -80,7 +80,7 @@ class _LiveStdout:
 
 
 class _LoginProc:
-    """Minimal interactive `acp --login` child: prints a URL, waits for a pasted line."""
+    """Minimal interactive `agy login --no-browser` child: prints a URL, waits for code."""
 
     def __init__(self, url="https://accounts.google.com/o/oauth2/auth?state=1", exit_code=0, lines=None):
         self.stdin = _ScriptChannel()
@@ -416,11 +416,12 @@ class TestLogin(unittest.TestCase):
             self.assertTrue(res["needs_code"])
             self.assertEqual(res["auth_url"], "https://accounts.google.com/o/oauth2/auth?state=1")
             cmd = popen.call_args[0][0]
-            self.assertEqual(cmd[:3], ["/fake/agy", "acp", "--login"])
-            gemini_arg = next(arg for arg in cmd if arg.startswith("--gemini-dir="))
-            self.assertTrue(os.path.isabs(gemini_arg.split("=", 1)[1]))
-            self.assertIn("work", gemini_arg)
-            self.assertIn("--app-data-dir=app-data", cmd)
+            self.assertEqual(cmd, ["/fake/agy", "login", "--no-browser"])
+            env = popen.call_args[1]["env"]
+            self.assertTrue(os.path.isabs(env["ANTIGRAVITY_GEMINI_DIR"]))
+            self.assertIn("work", env["ANTIGRAVITY_GEMINI_DIR"])
+            self.assertTrue(os.path.isabs(env["ANTIGRAVITY_APP_DATA_DIR"]))
+            self.assertIn("work", env["ANTIGRAVITY_APP_DATA_DIR"])
             self.assertIn("work", popen.call_args[1]["cwd"])
             self.assertIsNotNone(popen.call_args[1]["stdin"])
         finally:

@@ -530,7 +530,16 @@ def _profile_cwd(profile: str) -> str:
 
 
 def _login_command(binary: str, profile: str) -> List[str]:
-    return [binary, "acp", "--login", *_relative_dir_args(profile_dirs(profile))]
+    del profile  # profile folders are passed with environment variables for `agy login`
+    return [binary, "login", "--no-browser"]
+
+
+def _login_env(profile: str) -> Dict[str, str]:
+    dirs = profile_dirs(profile)
+    env = os.environ.copy()
+    env["ANTIGRAVITY_GEMINI_DIR"] = dirs["gemini_dir"]
+    env["ANTIGRAVITY_APP_DATA_DIR"] = dirs["app_data_dir"]
+    return env
 
 
 def _terminate_tree(proc: subprocess.Popen, grace_s: float = 2.0) -> None:
@@ -666,7 +675,7 @@ def start_login(
     timeout_s: Optional[float] = None,
     binary: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Start `antigravity acp --login` and return the official Google sign-in URL.
+    """Start `agy login --no-browser` and return the official Google sign-in URL.
 
     The child waits on stdin for the authorization code the user copies back from the
     browser. We only parse the sign-in URL and never read, log or copy OAuth tokens.
@@ -694,6 +703,7 @@ def start_login(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 cwd=_profile_cwd(name),
+                env=_login_env(name),
                 bufsize=0,
             )
         except FileNotFoundError as exc:
