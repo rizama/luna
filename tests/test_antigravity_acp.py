@@ -60,6 +60,25 @@ class _ScriptChannel:
         self.closed = True
 
 
+class _LiveStdout:
+    """Chunked pipe stand-in that stays open after writing its chunks."""
+
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+        self.closed = False
+        self._stop = threading.Event()
+
+    def read(self, _n=1024):
+        if self.chunks:
+            return self.chunks.pop(0)
+        self._stop.wait(2.0)
+        return b""
+
+    def close(self):
+        self.closed = True
+        self._stop.set()
+
+
 class _LoginProc:
     """Minimal interactive `acp --login` child: prints a URL, waits for a pasted line."""
 
@@ -406,6 +425,26 @@ class TestLogin(unittest.TestCase):
             self.assertIsNotNone(popen.call_args[1]["stdin"])
         finally:
             acp._close_session("work", acp._LOGIN_SESSIONS["work"])
+
+    def test_start_login_reads_url_without_newline_or_with_ansi_and_chunks(self):
+        proc = _LoginProc(lines="")
+        proc.stdout = _LiveStdout([
+            b"Open this link in a browser to log in with Google:\n\n  \x1b[32m",
+            b"https://accounts.google.com/o/oauth2/auth?state=ansi\x1b[0m",
+        ])
+        with patch.object(acp.subprocess, "Popen", return_value=proc):
+            res = acp.start_login("default", binary="/fake/agy")
+            try:
+                self.assertTrue(res["ok"])
+                self.assertTrue(res["needs_code"])
+                self.assertEqual(
+                    res["auth_url"],
+                    "https://accounts.google.com/o/oauth2/auth?state=ansi",
+                )
+            finally:
+                session = acp._LOGIN_SESSIONS.get("default")
+                if session:
+                    acp._close_session("default", session)
 
     def test_complete_login_sends_code_and_returns_ok(self):
         proc = _LoginProc()

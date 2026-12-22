@@ -35,6 +35,7 @@ _BINARY_NAMES = ("agy", "antigravity")
 _LOGIN_LOCK = threading.Lock()
 _LOGIN_SESSIONS: Dict[str, "_LoginSession"] = {}
 _AUTH_URL_RE = re.compile(r"https://[^\s\"'<>]+")
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 _INSTALL_JOB_ID_RE = re.compile(r"^[a-f0-9]{8,32}$")
 _INSTALL_LOCK = threading.Lock()
 _INSTALL_JOBS: Dict[str, Dict[str, Any]] = {}
@@ -577,18 +578,23 @@ class _LoginSession:
         self._reader.start()
 
     def _pump(self) -> None:
+        buf = ""
         try:
             stream = self.proc.stdout
             while True:
-                line = stream.readline()
-                if not line:
+                chunk = stream.read(1024)
+                if not chunk:
                     break
-                text = line.decode("utf-8", "replace") if isinstance(line, (bytes, bytearray)) else str(line)
+                text = chunk.decode("utf-8", "replace") if isinstance(chunk, (bytes, bytearray)) else str(chunk)
+                buf = (buf + text)[-8192:]
                 if self.auth_url is None:
-                    match = _AUTH_URL_RE.search(text)
+                    cleaned = _ANSI_ESCAPE_RE.sub("", buf)
+                    match = _AUTH_URL_RE.search(cleaned)
                     if match:
-                        self.auth_url = match.group(0).rstrip(".,);")
-                        self.url_ready.set()
+                        url = match.group(0).rstrip(".,);")
+                        if url:
+                            self.auth_url = url
+                            self.url_ready.set()
         except Exception:
             pass
         finally:
@@ -663,7 +669,7 @@ def start_login(
         session = _LoginSession(name, proc, timeout)
         _LOGIN_SESSIONS[name] = session
 
-    session.url_ready.wait(timeout=min(timeout, 10.0))
+    session.url_ready.wait(timeout=min(timeout, 30.0))
     if session.error:
         _close_session(name, session)
         raise AntigravityError(session.error)
