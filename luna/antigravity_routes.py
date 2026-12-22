@@ -101,3 +101,39 @@ async def api_antigravity_profiles(req: ProfileRequest):
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not create profile folder: {exc}")
     return {"ok": True, "profile": profile, "profiles": acp.list_profiles()}
+
+
+def _install_env_persister():
+    from . import app as app_module
+
+    return app_module._update_env_file
+
+
+@router.post("/api/antigravity/install")
+async def api_antigravity_install():
+    if not acp.is_install_supported():
+        raise HTTPException(
+            status_code=400,
+            detail="Instalasi otomatis tidak didukung pada platform ini. Silakan install manual atau isi Binary Path.",
+        )
+    try:
+        result = await asyncio.to_thread(acp.start_install, _install_env_persister())
+    except acp.AntigravityError as exc:
+        detail = str(exc)
+        if "sedang berjalan" in detail:
+            raise HTTPException(status_code=409, detail=detail)
+        if "tidak didukung" in detail:
+            raise HTTPException(status_code=400, detail=detail)
+        raise HTTPException(status_code=500, detail=detail)
+    return result
+
+
+@router.get("/api/antigravity/install/{job_id}")
+async def api_antigravity_install_status(job_id: str):
+    try:
+        job = acp.get_install_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Instalasi Antigravity CLI tidak ditemukan.")
+    return job

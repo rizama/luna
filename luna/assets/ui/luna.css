@@ -7505,9 +7505,37 @@ html[data-theme="light"] #deleteModalConfirmBtn:hover {
 
 html[data-theme="light"] :is(
   #aiOptionsPanel, #workspaceConfirmModal, #renameWorkspaceModal,
-  #deleteModal, #noticeModal, #confirmModal, #updateModal, #whatsNewModal
+  #deleteModal, #noticeModal, #confirmModal, #updateModal, #whatsNewModal,
+  #antigravityInstallModal
 ) {
   background-color: rgba(0, 0, 0, 0.35) !important;
+}
+
+html[data-theme="light"] .antigravity-install-modal {
+  background-color: #ffffff !important;
+  border-color: rgba(0, 0, 0, 0.12) !important;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.2) !important;
+}
+
+html[data-theme="light"] .antigravity-install-modal :is(h3, strong) {
+  color: #171717 !important;
+}
+
+html[data-theme="light"] .antigravity-install-modal :is(p, li) {
+  color: #525252 !important;
+}
+
+html[data-theme="light"] .antigravity-install-modal .antigravity-install-modal-list {
+  border-color: rgba(0, 0, 0, 0.08) !important;
+}
+
+#antigravityInstallModalBox:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.5);
+  outline-offset: 3px;
+}
+
+html[data-theme="light"] #antigravityInstallModalBox:focus-visible {
+  outline-color: rgba(0, 0, 0, 0.45);
 }
 
 html[data-theme="light"] .ai-switch-btn.is-on {

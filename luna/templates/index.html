@@ -2210,6 +2210,8 @@
                   class="pill-btn pill-btn-primary text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed gap-1.5">Login dengan Google</button>
                 <button type="button" id="btnAntigravityTest" onclick="testAntigravityConnection()"
                   class="pill-btn pill-btn-charcoal text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed gap-1.5">Tes Koneksi</button>
+                <button type="button" id="btnAntigravityInstall" onclick="openAntigravityInstallModal()" hidden
+                  class="pill-btn pill-btn-primary text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed gap-1.5 hidden">Install Antigravity CLI</button>
                 <button type="button" id="btnAntigravitySave" onclick="saveAntigravitySettings()"
                   class="pill-btn pill-btn-charcoal text-xs font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed gap-1.5">Simpan</button>
                 <span id="antigravityActionStatus" class="luna-setting-status-line w-full font-mono text-zinc-400" role="status" aria-live="polite"></span>
@@ -3189,6 +3191,30 @@
           class="pill-btn pill-btn-primary font-medium cursor-pointer">
           Continue
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Antigravity CLI Opt-In Install Confirmation Modal -->
+  <div id="antigravityInstallModal"
+    class="hidden fixed inset-0 z-[160] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+    <div id="antigravityInstallModalBox" role="dialog" aria-modal="true"
+      aria-labelledby="antigravityInstallModalTitle" aria-describedby="antigravityInstallModalDesc"
+      class="antigravity-install-modal bg-[#171717] border border-white/[0.08] rounded-2xl p-6 max-w-md w-full shadow-[0_25px_70px_rgba(0,0,0,0.95)]">
+      <h3 id="antigravityInstallModalTitle" class="text-sm font-semibold text-white">Install Antigravity CLI?</h3>
+      <p id="antigravityInstallModalDesc" class="text-xs text-zinc-400 mt-2 leading-relaxed">
+        Luna akan mengunduh dan menjalankan skrip installer resmi Google dari <span class="font-mono text-zinc-300">antigravity.google</span>.
+      </p>
+      <ul class="antigravity-install-modal-list text-xs text-zinc-400 mt-3 space-y-1.5 list-disc pl-5 leading-relaxed">
+        <li>Membutuhkan koneksi internet dengan ukuran unduhan sekitar <strong class="text-zinc-200">±300 MB</strong>.</li>
+        <li>Setelah instalasi selesai, Anda tetap perlu klik <strong class="text-zinc-200">Login dengan Google</strong>.</li>
+        <li>Anda tetap bisa memakai provider lain atau mengisi <strong class="text-zinc-200">Binary Path</strong> secara manual.</li>
+      </ul>
+      <div class="flex items-center justify-end gap-2 mt-6 pt-3 border-t border-white/[0.06]">
+        <button type="button" id="btnAntigravityInstallCancel" onclick="closeAntigravityInstallModal()"
+          class="pill-btn pill-btn-charcoal text-xs font-medium cursor-pointer">Batal</button>
+        <button type="button" id="btnAntigravityInstallConfirm" onclick="confirmAntigravityInstall()"
+          class="pill-btn pill-btn-primary text-xs font-medium cursor-pointer">Install</button>
       </div>
     </div>
   </div>
