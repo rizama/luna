@@ -1,0 +1,1559 @@
+/* Analyze & Curate (P0) - standalone page logic. No framework, DOM-safe text rendering. */
+(function () {
+  'use strict';
+
+  var THEME_KEY = 'luna_ui_theme';
+  var MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+  var MAX_TRANSCRIPT_BYTES = 5 * 1024 * 1024;
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function el(tag, options) {
+    var node = document.createElement(tag);
+    var opts = options || {};
+    if (opts.className) node.className = opts.className;
+    if (opts.text !== undefined) node.textContent = String(opts.text);
+    if (opts.attrs) {
+      Object.keys(opts.attrs).forEach(function (key) {
+        var value = opts.attrs[key];
+        if (value !== null && value !== undefined) node.setAttribute(key, String(value));
+      });
+    }
+    return node;
+  }
+
+  var state = {
+    analysis: null,
+    selectedOrder: [],
+    renderMode: 'individual',
+    transcript: null,
+    filters: { search: '', score: 'all', sort: 'virality', markedOnly: false },
+    playhead: 0,
+    heatmapDuration: 0,
+    jobPoll: null,
+    jobId: null,
+    renderPoll: null,
+    upload: null,
+    trim: null,
+    historyQuery: ''
+  };
+
+  /* ---------------- helpers ---------------- */
+
+  function pad2(value) {
+    return String(Math.floor(value)).padStart(2, '0');
+  }
+
+  function fmtTs(seconds) {
+    var total = Math.max(0, Math.floor(Number(seconds) || 0));
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    var secs = total % 60;
+    return hours > 0 ? hours + ':' + pad2(minutes) + ':' + pad2(secs) : pad2(minutes) + ':' + pad2(secs);
+  }
+
+  function fmtDuration(seconds) {
+    var total = Math.max(0, Math.round(Number(seconds) || 0));
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    var secs = total % 60;
+    if (hours > 0) return hours + 'h ' + pad2(minutes) + 'm ' + pad2(secs) + 's';
+    if (minutes > 0) return minutes + 'm ' + pad2(secs) + 's';
+    return secs + 's';
+  }
+
+  function fmtDate(value) {
+    if (!value) return '';
+    var date = new Date(value);
+    if (isNaN(date.getTime())) return String(value);
+    return date.toLocaleString();
+  }
+
+  function clamp(value, min, max) {
+    return Math.min(max, Math.max(min, value));
+  }
+
+  function parseTimeInput(raw) {
+    var value = String(raw === null || raw === undefined ? '' : raw).trim();
+    if (!value) return null;
+    var parts = value.split(':');
+    if (parts.length > 3) return NaN;
+    var total = 0;
+    for (var index = 0; index < parts.length; index += 1) {
+      var part = parts[index];
+      if (!/^\d+(\.\d+)?$/.test(part)) return NaN;
+      var number = Number(part);
+      if (index > 0 && number >= 60) return NaN;
+      total = total * 60 + number;
+    }
+    return total;
+  }
+
+  function readRange() {
+    var start = parseTimeInput($('anRangeStart').value);
+    var end = parseTimeInput($('anRangeEnd').value);
+    if (Number.isNaN(start)) throw new Error('Range start must be MM:SS, HH:MM:SS, or seconds.');
+    if (Number.isNaN(end)) throw new Error('Range end must be MM:SS, HH:MM:SS, or seconds.');
+    if (start !== null && end !== null && end - start < 15) {
+      throw new Error('The selected range must be at least 15 seconds.');
+    }
+    return { start: start, end: end };
+  }
+
+  function toast(message, tone) {
+    var node = $('anToast');
+    node.textContent = message;
+    node.hidden = false;
+    node.setAttribute('data-tone', tone === 'error' ? 'error' : 'info');
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(function () {
+      node.hidden = true;
+    }, 4200);
+  }
+
+  async function api(path, options) {
+    var response = await fetch(path, options);
+    var contentType = response.headers.get('content-type') || '';
+    var body = null;
+    if (contentType.indexOf('application/json') !== -1) {
+      body = await response.json().catch(function () {
+        return null;
+      });
+    } else {
+      body = await response.text().catch(function () {
+        return '';
+      });
+    }
+    if (!response.ok) {
+      var detail = body && typeof body === 'object' ? body.detail || body.error : body;
+      throw new Error(typeof detail === 'string' && detail ? detail : 'Request failed (' + response.status + ')');
+    }
+    return body;
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch (_) {
+        /* fall through */
+      }
+    }
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', 'readonly');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    var ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (_) {
+      ok = false;
+    }
+    area.remove();
+    if (!ok) throw new Error('Clipboard is not available in this browser.');
+  }
+
+  /* ---------------- theme ---------------- */
+
+  function currentTheme() {
+    return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+  }
+
+  function applyTheme(theme, persist) {
+    var next = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    $('anThemeToggleLabel').textContent = next === 'light' ? 'Dark' : 'Light';
+    $('anThemeToggle').setAttribute('aria-label', next === 'light' ? 'Switch to dark theme' : 'Switch to light theme');
+    try {
+      window.localStorage.setItem(THEME_KEY, next);
+    } catch (_) {
+      /* ignore */
+    }
+    if (persist) {
+      fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ui_theme: next })
+      }).catch(function () {
+        /* theme still applies for this page */
+      });
+    }
+  }
+
+  /* ---------------- upload ---------------- */
+
+  function renderUploadChip() {
+    var chip = $('anUploadChip');
+    if (!state.upload) {
+      chip.hidden = true;
+      return;
+    }
+    $('anUploadName').textContent = state.upload.filename || 'Local video';
+    var meta = [];
+    if (state.upload.duration) meta.push(fmtDuration(state.upload.duration));
+    if (state.upload.width && state.upload.height) meta.push(state.upload.width + 'x' + state.upload.height);
+    $('anUploadMeta').textContent = meta.length ? '· ' + meta.join(' · ') : '';
+    chip.hidden = false;
+  }
+
+  async function uploadFile(file) {
+    if (!file) return;
+    if (!/\.(mp4|mov|mkv|webm)$/i.test(file.name)) {
+      toast('Unsupported video format. Use MP4, MOV, MKV, or WebM.', 'error');
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      toast('Video is larger than the 2 GB upload limit.', 'error');
+      return;
+    }
+    var button = $('anUploadBtn');
+    button.disabled = true;
+    button.textContent = 'Uploading...';
+    try {
+      var response = await fetch('/api/upload-video?filename=' + encodeURIComponent(file.name), {
+        method: 'POST',
+        body: file
+      });
+      var data = null;
+      try {
+        data = await response.json();
+      } catch (_) {
+        data = null;
+      }
+      if (!response.ok) {
+        throw new Error((data && data.detail) || 'Upload failed (' + response.status + ')');
+      }
+      state.upload = data;
+      $('anUrl').value = '';
+      renderUploadChip();
+      $('anFormError').hidden = true;
+    } catch (error) {
+      toast(error.message || 'Upload failed.', 'error');
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Upload video';
+      $('anFileInput').value = '';
+    }
+  }
+
+  /* ---------------- manual transcript ---------------- */
+
+  function renderTranscriptChip() {
+    var chip = $('anTranscriptChip');
+    if (!state.transcript) {
+      chip.hidden = true;
+      return;
+    }
+    $('anTranscriptName').textContent = state.transcript.filename || 'Transcript';
+    var meta = [];
+    if (state.transcript.format) meta.push(String(state.transcript.format).toUpperCase());
+    if (state.transcript.segment_count) meta.push(state.transcript.segment_count + ' segments');
+    $('anTranscriptMeta').textContent = meta.length ? '· ' + meta.join(' · ') : '';
+    chip.hidden = false;
+  }
+
+  async function uploadTranscript(file) {
+    if (!file) return;
+    if (!/\.(srt|txt)$/i.test(file.name)) {
+      toast('Unsupported transcript format. Use .srt or .txt.', 'error');
+      return;
+    }
+    if (file.size > MAX_TRANSCRIPT_BYTES) {
+      toast('Transcript is larger than the 5 MB limit.', 'error');
+      return;
+    }
+    var button = $('anTranscriptBtn');
+    button.disabled = true;
+    button.textContent = 'Uploading...';
+    try {
+      var response = await fetch('/api/analyze/upload-transcript?filename=' + encodeURIComponent(file.name), {
+        method: 'POST',
+        body: file
+      });
+      var data = null;
+      try {
+        data = await response.json();
+      } catch (_) {
+        data = null;
+      }
+      if (!response.ok) {
+        throw new Error((data && data.detail) || 'Transcript upload failed (' + response.status + ')');
+      }
+      state.transcript = data;
+      renderTranscriptChip();
+      toast('Transcript ready: ' + (data.segment_count || 0) + ' segments.');
+    } catch (error) {
+      toast(error.message || 'Transcript upload failed.', 'error');
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Upload transcript (.srt / .txt)';
+      $('anTranscriptInput').value = '';
+    }
+  }
+
+  async function removeTranscript() {
+    var current = state.transcript;
+    if (!current) return;
+    state.transcript = null;
+    renderTranscriptChip();
+    if (!current.transcript_id) return;
+    try {
+      await api('/api/analyze/transcripts/' + encodeURIComponent(current.transcript_id), { method: 'DELETE' });
+    } catch (error) {
+      toast(error.message || 'Could not remove the uploaded transcript.', 'error');
+    }
+  }
+
+  /* ---------------- analysis job ---------------- */
+
+  function setFormError(message) {
+    var node = $('anFormError');
+    node.textContent = message || '';
+    node.hidden = !message;
+  }
+
+  function renderJob(job) {
+    var percent = clamp(Number(job.progress) || 0, 0, 100);
+    $('anJobPanel').hidden = false;
+    $('anJobStage').textContent = String(job.stage || job.status || 'working').replace(/_/g, ' ');
+    $('anJobPercent').textContent = Math.round(percent) + '%';
+    $('anJobProgressFill').style.width = percent + '%';
+    $('anJobProgressBar').setAttribute('aria-valuenow', String(Math.round(percent)));
+    $('anJobMessage').textContent = job.message || job.error || '';
+  }
+
+  function stopJobPoll() {
+    if (state.jobPoll) {
+      clearInterval(state.jobPoll);
+      state.jobPoll = null;
+    }
+  }
+
+  function pollJob(jobId) {
+    stopJobPoll();
+    state.jobId = jobId;
+    var tick = async function () {
+      var job = null;
+      try {
+        job = await api('/api/analyze/jobs/' + encodeURIComponent(jobId));
+      } catch (error) {
+        stopJobPoll();
+        $('anStartBtn').disabled = false;
+        setFormError(error.message || 'Could not read the analysis job.');
+        return;
+      }
+      renderJob(job);
+      if (job.status === 'completed') {
+        stopJobPoll();
+        $('anStartBtn').disabled = false;
+        if (job.analysis_id) {
+          try {
+            await loadAnalysis(job.analysis_id);
+            toast('Analysis ready.');
+          } catch (error) {
+            setFormError(error.message || 'Could not load the analysis.');
+          }
+        }
+        await loadHistory();
+        return;
+      }
+      if (job.status === 'failed' || job.status === 'cancelled') {
+        stopJobPoll();
+        $('anStartBtn').disabled = false;
+        if (job.status === 'failed') setFormError(job.error || job.message || 'Analysis failed.');
+        else toast('Analysis cancelled.');
+      }
+    };
+    tick();
+    state.jobPoll = setInterval(tick, 1200);
+  }
+
+  async function startAnalysis(event) {
+    event.preventDefault();
+    setFormError('');
+    var url = $('anUrl').value.trim();
+    var upload = state.upload;
+    if (!url && !upload) {
+      setFormError('Add a YouTube link or upload a local video.');
+      return;
+    }
+    if (url && upload) {
+      setFormError('Use either a YouTube link or a local upload, not both.');
+      return;
+    }
+    var range = null;
+    try {
+      range = readRange();
+    } catch (error) {
+      setFormError(error.message);
+      return;
+    }
+    var zeroChoice = $('anZeroApi').value;
+    var payload = {
+      url: url || '',
+      local_video_id: upload ? upload.upload_id : null,
+      num_clips: Number($('anNumClips').value) || 5,
+      clip_language: $('anLanguage').value,
+      zero_api: zeroChoice === 'auto' ? null : zeroChoice === 'true',
+      range_start: range.start,
+      range_end: range.end,
+      custom_transcript_id: state.transcript ? state.transcript.transcript_id : null
+    };
+    var button = $('anStartBtn');
+    button.disabled = true;
+    try {
+      var job = await api('/api/analyze/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      $('anJobPanel').hidden = false;
+      $('anJobStage').textContent = 'Queued';
+      $('anJobPercent').textContent = '0%';
+      $('anJobProgressFill').style.width = '0%';
+      $('anJobMessage').textContent = 'Starting analysis...';
+      pollJob(job.job_id);
+    } catch (error) {
+      button.disabled = false;
+      setFormError(error.message || 'Could not start the analysis.');
+    }
+  }
+
+  /* ---------------- players & seeking ---------------- */
+
+  function ytUrl(videoId, seconds) {
+    return 'https://www.youtube.com/watch?v=' + encodeURIComponent(videoId) + '&t=' + Math.max(0, Math.floor(seconds || 0)) + 's';
+  }
+
+  function mountPlayer(host, analysis) {
+    host.textContent = '';
+    if (analysis.source_type === 'local' && analysis.local_video_url) {
+      var video = document.createElement('video');
+      video.controls = true;
+      video.preload = 'metadata';
+      video.src = analysis.local_video_url;
+      host.appendChild(video);
+      video.addEventListener('loadedmetadata', function () {
+        if (state.playhead) {
+          try {
+            video.currentTime = state.playhead;
+          } catch (_) {
+            /* ignore */
+          }
+        }
+      });
+      return;
+    }
+    if (analysis.video_id) {
+      var wrap = el('div', { className: 'an-yt-preview', attrs: { 'data-video-id': analysis.video_id } });
+      wrap.style.backgroundImage = 'url("https://i.ytimg.com/vi/' + encodeURIComponent(analysis.video_id) + '/hqdefault.jpg")';
+      var time = el('span', { className: 'an-yt-time', text: fmtTs(state.playhead) });
+      var link = el('a', {
+        className: 'an-yt-link',
+        text: 'Open at timestamp',
+        attrs: { href: ytUrl(analysis.video_id, state.playhead), target: '_blank', rel: 'noopener noreferrer' }
+      });
+      wrap.appendChild(time);
+      wrap.appendChild(link);
+      host.appendChild(wrap);
+      host.appendChild(
+        el('p', {
+          className: 'an-preview-caption',
+          text:
+            'In-page YouTube playback is blocked by Luna\'s Content-Security-Policy (frame-src). The thumbnail follows the playhead; "Open at timestamp" starts playback on YouTube.'
+        })
+      );
+      return;
+    }
+    host.appendChild(el('p', { className: 'an-preview-caption', text: 'No preview is available for this source.' }));
+  }
+
+  function updatePlayhead() {
+    var duration = state.heatmapDuration || 0;
+    var time = Math.max(0, Number(state.playhead) || 0);
+    $('anPlayheadLabel').textContent = fmtTs(time);
+    var bar = $('anHeatmapPlayhead');
+    if (duration > 0) {
+      bar.hidden = false;
+      bar.style.left = (clamp(time / duration, 0, 1) * 100).toFixed(3) + '%';
+    } else {
+      bar.hidden = true;
+    }
+    $('anHeatmap').setAttribute('aria-valuenow', String(Math.round(time)));
+    var analysis = state.analysis;
+    if (analysis && analysis.video_id) {
+      document.querySelectorAll('.an-yt-time').forEach(function (node) {
+        node.textContent = fmtTs(time);
+      });
+      document.querySelectorAll('.an-yt-link').forEach(function (node) {
+        node.href = ytUrl(analysis.video_id, time);
+      });
+    }
+  }
+
+  function seekTo(seconds, options) {
+    var opts = options || {};
+    var analysis = state.analysis;
+    if (!analysis) return;
+    var duration = Number(analysis.duration) || state.heatmapDuration || 0;
+    var time = Math.max(0, Number(seconds) || 0);
+    if (duration > 0) time = Math.min(time, duration);
+    state.playhead = time;
+    updatePlayhead();
+    document.querySelectorAll('.an-preview video').forEach(function (video, index) {
+      try {
+        video.currentTime = time;
+        if (opts.play && index === 0) video.play().catch(function () {});
+      } catch (_) {
+        /* ignore */
+      }
+    });
+  }
+
+  function initHeatmapEvents() {
+    var heatmap = $('anHeatmap');
+    heatmap.addEventListener('click', function (event) {
+      var duration = state.heatmapDuration;
+      if (!duration) return;
+      var rect = heatmap.getBoundingClientRect();
+      if (!rect.width) return;
+      var ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1);
+      seekTo(ratio * duration, { play: true });
+    });
+    heatmap.addEventListener('keydown', function (event) {
+      var duration = state.heatmapDuration;
+      if (!duration) return;
+      var next = null;
+      if (event.key === 'ArrowRight') next = state.playhead + 5;
+      else if (event.key === 'ArrowLeft') next = state.playhead - 5;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = duration;
+      if (next === null) return;
+      event.preventDefault();
+      seekTo(next, { play: true });
+    });
+  }
+
+  function renderHeatmap(analysis) {
+    var svg = $('anHeatmapSvg');
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    var blocks = Array.isArray(analysis.heatmap) ? analysis.heatmap.filter(function (block) {
+      return block && isFinite(Number(block.end)) && Number(block.end) > Number(block.start);
+    }) : [];
+    var duration = Number(analysis.duration) || 0;
+    blocks.forEach(function (block) {
+      duration = Math.max(duration, Number(block.end) || 0);
+    });
+    state.heatmapDuration = duration;
+    $('anHeatmapEmpty').hidden = blocks.length > 0 || duration <= 0;
+    $('anHeatmap').setAttribute('aria-valuemax', String(Math.round(duration)));
+    if (blocks.length && duration > 0) {
+      var ns = 'http://www.w3.org/2000/svg';
+      blocks.forEach(function (block) {
+        var start = Math.max(0, Number(block.start) || 0);
+        var end = Math.max(start, Number(block.end) || 0);
+        var value = clamp(Number(block.value) || 0, 0, 1);
+        var width = Math.max(1.5, ((end - start) / duration) * 1000);
+        var height = 18 + value * 94;
+        var rect = document.createElementNS(ns, 'rect');
+        rect.setAttribute('x', ((start / duration) * 1000).toFixed(2));
+        rect.setAttribute('y', (120 - height).toFixed(2));
+        rect.setAttribute('width', width.toFixed(2));
+        rect.setAttribute('height', height.toFixed(2));
+        rect.setAttribute('rx', '1.5');
+        rect.style.fill = 'rgba(var(--an-heat), ' + (0.16 + value * 0.74).toFixed(2) + ')';
+        svg.appendChild(rect);
+      });
+    }
+    renderHeatmapRange(analysis, duration);
+    updatePlayhead();
+  }
+
+  function renderHeatmapRange(analysis, duration) {
+    var range = analysis.analysis_range;
+    if (!range || typeof range !== 'object' || !(duration > 0)) return;
+    var start = clamp(Number(range.start) || 0, 0, duration);
+    var end = clamp(Number(range.end) || 0, 0, duration);
+    if (!(end > start)) return;
+    var svg = $('anHeatmapSvg');
+    var ns = 'http://www.w3.org/2000/svg';
+    [[0, start], [end, duration]].forEach(function (pair) {
+      var width = pair[1] - pair[0];
+      if (width <= 0) return;
+      var dim = document.createElementNS(ns, 'rect');
+      dim.setAttribute('x', ((pair[0] / duration) * 1000).toFixed(2));
+      dim.setAttribute('y', '0');
+      dim.setAttribute('width', ((width / duration) * 1000).toFixed(2));
+      dim.setAttribute('height', '120');
+      dim.setAttribute('class', 'an-heatmap-dim');
+      svg.appendChild(dim);
+    });
+    [start, end].forEach(function (mark) {
+      var line = document.createElementNS(ns, 'line');
+      line.setAttribute('x1', ((mark / duration) * 1000).toFixed(2));
+      line.setAttribute('x2', ((mark / duration) * 1000).toFixed(2));
+      line.setAttribute('y1', '0');
+      line.setAttribute('y2', '120');
+      line.setAttribute('class', 'an-heatmap-range-line');
+      svg.appendChild(line);
+    });
+  }
+
+  /* ---------------- analysis rendering ---------------- */
+
+  function markedCount(analysis) {
+    return (analysis.clips || []).filter(function (clip) {
+      return clip.marked;
+    }).length;
+  }
+
+  function rangeLabel(range) {
+    if (!range || typeof range !== 'object') return '';
+    var start = Number(range.start);
+    var end = Number(range.end);
+    if (!isFinite(start) || !isFinite(end)) return '';
+    return 'Range ' + fmtTs(start) + ' - ' + fmtTs(end);
+  }
+
+  function transcriptSourceLabel(source) {
+    if (source === 'manual_srt') return 'Manual SRT';
+    if (source === 'manual_txt') return 'Manual TXT';
+    return '';
+  }
+
+  function metaBadgeLabels(item) {
+    return [rangeLabel(item.analysis_range), transcriptSourceLabel(item.transcript_source)].filter(Boolean);
+  }
+
+  function buildBadgeRow(labels) {
+    var row = el('div', { className: 'an-meta-badges' });
+    labels.forEach(function (label) {
+      row.appendChild(el('span', { className: 'an-badge an-badge-info', text: label }));
+    });
+    return row;
+  }
+
+  function renderAnalysisMeta() {
+    var analysis = state.analysis;
+    if (!analysis) return;
+    var parts = [];
+    if (analysis.channel) parts.push(analysis.channel);
+    if (analysis.duration) parts.push(fmtDuration(analysis.duration));
+    parts.push((analysis.clips || []).length + ' clips');
+    parts.push(markedCount(analysis) + ' marked');
+    $('anMeta').textContent = parts.join(' · ');
+    var host = $('anMetaBadges');
+    while (host.firstChild) host.removeChild(host.firstChild);
+    var labels = metaBadgeLabels(analysis);
+    labels.forEach(function (label) {
+      host.appendChild(el('span', { className: 'an-badge an-badge-info', text: label }));
+    });
+    host.hidden = labels.length === 0;
+  }
+
+  function showAnalysis(analysis) {
+    state.analysis = analysis;
+    state.selectedOrder = [];
+    state.playhead = 0;
+    $('anAnalysisView').hidden = false;
+    $('anTitle').textContent = analysis.video_title || 'Video';
+    renderAnalysisMeta();
+    $('anSummary').textContent = analysis.video_summary || 'No summary was returned for this video.';
+    var sourceLink = $('anSourceLink');
+    if (analysis.source_url) {
+      sourceLink.href = analysis.source_url;
+      sourceLink.hidden = false;
+    } else {
+      sourceLink.hidden = true;
+    }
+    renderHeatmap(analysis);
+    mountPlayer($('anPreview'), analysis);
+    renderClipList();
+    updateRenderBar();
+    try {
+      history.replaceState(null, '', '#a=' + encodeURIComponent(analysis.analysis_id));
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function clearAnalysisView() {
+    state.analysis = null;
+    state.selectedOrder = [];
+    $('anAnalysisView').hidden = true;
+    $('anClipList').textContent = '';
+    try {
+      history.replaceState(null, '', window.location.pathname);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  async function loadAnalysis(analysisId) {
+    var analysis = await api('/api/analyze/' + encodeURIComponent(analysisId));
+    showAnalysis(analysis);
+    return analysis;
+  }
+
+  /* ---------------- clip list ---------------- */
+
+  function filteredClips() {
+    var analysis = state.analysis;
+    if (!analysis) return [];
+    var query = state.filters.search.trim().toLowerCase();
+    var clips = (analysis.clips || []).slice();
+    if (state.filters.markedOnly) clips = clips.filter(function (clip) { return !!clip.marked; });
+    if (query) {
+      clips = clips.filter(function (clip) {
+        var haystack = [clip.title, clip.reason, clip.transcript_text].concat(clip.key_quotes || []).join(' ').toLowerCase();
+        return haystack.indexOf(query) !== -1;
+      });
+    }
+    if (state.filters.score === 'high') clips = clips.filter(function (clip) { return Number(clip.score) >= 90; });
+    if (state.filters.score === 'midlow') clips = clips.filter(function (clip) { return Number(clip.score) < 90; });
+    var sort = state.filters.sort;
+    clips.sort(function (a, b) {
+      if (sort === 'chronological') return Number(a.start) - Number(b.start);
+      if (sort === 'duration') return Number(b.duration) - Number(a.duration);
+      if (sort === 'marked') {
+        return (Number(!!b.marked) - Number(!!a.marked)) || (Number(b.score) - Number(a.score));
+      }
+      return (Number(b.score) - Number(a.score)) || (Number(a.start) - Number(b.start));
+    });
+    return clips;
+  }
+
+  function scoreTier(score) {
+    var value = Number(score) || 0;
+    if (value >= 90) return 'high';
+    if (value >= 70) return 'mid';
+    return 'low';
+  }
+
+  function smallButton(label, onClick, ariaLabel) {
+    var button = el('button', { className: 'an-btn an-btn-soft an-btn-xs', text: label });
+    button.type = 'button';
+    if (ariaLabel) button.setAttribute('aria-label', ariaLabel);
+    button.addEventListener('click', onClick);
+    return button;
+  }
+
+  function buildClipCard(clip) {
+    var card = el('article', { className: 'an-clip' });
+    card.setAttribute('data-marked', String(!!clip.marked));
+    card.setAttribute('data-clip-id', clip.clip_id);
+
+    var top = el('div', { className: 'an-clip-top' });
+
+    var selectWrap = el('label', { className: 'an-clip-select' });
+    var checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = state.selectedOrder.indexOf(clip.clip_id) !== -1;
+    checkbox.setAttribute('aria-label', 'Select clip for rendering: ' + (clip.title || clip.clip_id));
+    checkbox.addEventListener('change', function () {
+      if (checkbox.checked) {
+        if (state.selectedOrder.indexOf(clip.clip_id) === -1) state.selectedOrder.push(clip.clip_id);
+      } else {
+        state.selectedOrder = state.selectedOrder.filter(function (id) { return id !== clip.clip_id; });
+      }
+      updateRenderBar();
+    });
+    selectWrap.appendChild(checkbox);
+
+    var main = el('div', { className: 'an-clip-main' });
+    var titleRow = el('div', { className: 'an-clip-title-row' });
+    titleRow.appendChild(el('h4', { className: 'an-clip-title', text: clip.title || 'Highlight' }));
+    var badge = el('span', { className: 'an-badge', text: Math.round(Number(clip.score) || 0) + '%' });
+    badge.setAttribute('data-tier', scoreTier(clip.score));
+    badge.title = 'Virality score';
+    titleRow.appendChild(badge);
+    if (clip.marked) titleRow.appendChild(el('span', { className: 'an-badge an-badge-marked', text: 'Marked' }));
+    main.appendChild(titleRow);
+
+    var meta = el('div', { className: 'an-clip-meta' });
+    meta.appendChild(el('span', { text: fmtTs(clip.start) + ' - ' + fmtTs(clip.end) + ' (' + fmtDuration(clip.duration) + ')' }));
+    meta.appendChild(el('span', { text: 'Hook ' + fmtTs(clip.hook_time) }));
+    main.appendChild(meta);
+
+    if (clip.reason) main.appendChild(el('p', { className: 'an-clip-reason', text: clip.reason }));
+
+    var quotes = Array.isArray(clip.key_quotes) ? clip.key_quotes.filter(Boolean) : [];
+    if (quotes.length) {
+      var list = el('ul', { className: 'an-quotes' });
+      quotes.forEach(function (quote) {
+        list.appendChild(el('li', { text: quote }));
+      });
+      main.appendChild(list);
+    }
+
+    if (clip.transcript_text) {
+      var details = el('details', { className: 'an-transcript-details' });
+      details.appendChild(el('summary', { text: 'Transcript inside this clip' }));
+      details.appendChild(el('p', { text: clip.transcript_text }));
+      main.appendChild(details);
+    }
+
+    top.appendChild(selectWrap);
+    top.appendChild(main);
+
+    var actions = el('div', { className: 'an-clip-actions' });
+    actions.appendChild(smallButton('Hook ' + fmtTs(clip.hook_time), function () {
+      seekTo(clip.hook_time, { play: true });
+    }, 'Jump to hook time ' + fmtTs(clip.hook_time)));
+    var markButton = smallButton(clip.marked ? 'Unmark' : 'Mark', function () {
+      toggleMark(clip, markButton);
+    });
+    markButton.setAttribute('aria-pressed', clip.marked ? 'true' : 'false');
+    actions.appendChild(markButton);
+    actions.appendChild(smallButton('Trim', function () { openTrimmer(clip); }, 'Trim clip bounds'));
+    actions.appendChild(smallButton('Raw 1080p', function (event) {
+      downloadRaw(clip, event.currentTarget);
+    }, 'Download raw clean clip in 1080p'));
+    top.appendChild(actions);
+    card.appendChild(top);
+
+    return card;
+  }
+
+  function renderClipList() {
+    var list = $('anClipList');
+    while (list.firstChild) list.removeChild(list.firstChild);
+    var analysis = state.analysis;
+    $('anClipCount').textContent = analysis ? '(' + (analysis.clips || []).length + ')' : '';
+    var clips = filteredClips();
+    $('anClipsEmpty').hidden = clips.length > 0 || !analysis;
+    clips.forEach(function (clip) {
+      list.appendChild(buildClipCard(clip));
+    });
+  }
+
+  async function toggleMark(clip, button) {
+    var analysis = state.analysis;
+    if (!analysis) return;
+    button.disabled = true;
+    try {
+      var updated = await api('/api/analyze/' + encodeURIComponent(analysis.analysis_id) + '/clips/' + encodeURIComponent(clip.clip_id), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ marked: !clip.marked })
+      });
+      applyClipUpdate(updated);
+      toast(updated.marked ? 'Clip marked.' : 'Clip unmarked.');
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message || 'Could not update the clip.', 'error');
+    }
+  }
+
+  function applyClipUpdate(updated) {
+    var analysis = state.analysis;
+    if (!analysis || !updated || !updated.clip_id) return;
+    analysis.clips = (analysis.clips || []).map(function (clip) {
+      return clip.clip_id === updated.clip_id ? updated : clip;
+    });
+    if (!updated.marked) {
+      state.selectedOrder = state.selectedOrder.filter(function (id) { return id !== updated.clip_id; });
+    }
+    renderAnalysisMeta();
+    renderClipList();
+    updateRenderBar();
+    if (state.trim && state.trim.clip.clip_id === updated.clip_id) state.trim.clip = updated;
+  }
+
+  async function downloadRaw(clip, button) {
+    var analysis = state.analysis;
+    if (!analysis) return;
+    button.disabled = true;
+    var original = button.textContent;
+    button.textContent = 'Cutting...';
+    try {
+      var result = await api('/api/analyze/' + encodeURIComponent(analysis.analysis_id) + '/download-raw', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clip_id: clip.clip_id, start: clip.start, end: clip.end })
+      });
+      var link = document.createElement('a');
+      link.href = result.download_url;
+      link.download = result.filename || 'clip.mp4';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      toast('Raw clip ready: ' + (result.filename || 'clip.mp4'));
+    } catch (error) {
+      toast(error.message || 'Could not produce the raw clip.', 'error');
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+
+  /* ---------------- export ---------------- */
+
+  async function exportAnalysis(format, options) {
+    var opts = options || {};
+    var analysis = state.analysis;
+    if (!analysis) return;
+    var params = new URLSearchParams({
+      format: format,
+      scope: $('anExportScope').value
+    });
+    if (format === 'timestamps') params.set('ts_style', $('anTsStyle').value);
+    var response = await fetch('/api/analyze/' + encodeURIComponent(analysis.analysis_id) + '/export?' + params.toString());
+    if (!response.ok) {
+      var detail = '';
+      try {
+        var body = await response.json();
+        detail = body && body.detail;
+      } catch (_) {
+        detail = '';
+      }
+      throw new Error(detail || 'Export failed (' + response.status + ')');
+    }
+    var text = await response.text();
+    if (opts.copy) {
+      await copyText(text);
+      toast('Copied to clipboard.');
+      return;
+    }
+    var disposition = response.headers.get('content-disposition') || '';
+    var match = /filename="([^"]+)"/.exec(disposition);
+    var fallback = 'analysis.' + (format === 'markdown' ? 'md' : format);
+    var filename = match ? match[1] : fallback;
+    var blob = new Blob([text], { type: response.headers.get('content-type') || 'text/plain' });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+    toast('Downloaded ' + filename);
+  }
+
+  /* ---------------- render selected ---------------- */
+
+  function selectedClips() {
+    var analysis = state.analysis;
+    if (!analysis) return [];
+    var byId = {};
+    (analysis.clips || []).forEach(function (clip) {
+      byId[clip.clip_id] = clip;
+    });
+    return state.selectedOrder.map(function (id) {
+      return byId[id];
+    }).filter(Boolean);
+  }
+
+  function selectedDuration() {
+    return selectedClips().reduce(function (sum, clip) {
+      return sum + (Number(clip.duration) || 0);
+    }, 0);
+  }
+
+  function queueButton(label, name, disabled, onClick) {
+    var button = el('button', { className: 'an-queue-btn', text: label });
+    button.type = 'button';
+    button.setAttribute('aria-label', name);
+    button.title = name;
+    button.disabled = !!disabled;
+    button.addEventListener('click', onClick);
+    return button;
+  }
+
+  function moveSelected(index, delta) {
+    var next = index + delta;
+    if (next < 0 || next >= state.selectedOrder.length) return;
+    var ids = state.selectedOrder.slice();
+    var moved = ids.splice(index, 1)[0];
+    ids.splice(next, 0, moved);
+    state.selectedOrder = ids;
+    updateRenderBar();
+    var items = $('anMergeQueue').querySelectorAll('.an-merge-item');
+    var target = items[next];
+    if (!target) return;
+    var buttons = target.querySelectorAll('.an-queue-btn');
+    var button = buttons[delta < 0 ? 0 : 1];
+    if (button && !button.disabled) button.focus();
+  }
+
+  function removeSelected(clipId) {
+    state.selectedOrder = state.selectedOrder.filter(function (id) { return id !== clipId; });
+    renderClipList();
+    updateRenderBar();
+  }
+
+  function renderMergeQueue() {
+    var host = $('anMergeQueue');
+    while (host.firstChild) host.removeChild(host.firstChild);
+    if (state.renderMode !== 'merged') return;
+    var clips = selectedClips();
+    if (!clips.length) {
+      host.appendChild(el('p', { className: 'an-empty', text: 'No clips in the merge queue yet.' }));
+      return;
+    }
+    var list = el('ol', { className: 'an-merge-list' });
+    clips.forEach(function (clip, index) {
+      var item = el('li', { className: 'an-merge-item' });
+      item.appendChild(el('span', { className: 'an-merge-index', text: String(index + 1) }));
+      var body = el('div', { className: 'an-merge-body' });
+      body.appendChild(el('span', { className: 'an-merge-title', text: clip.title || 'Highlight' }));
+      body.appendChild(el('span', {
+        className: 'an-merge-meta',
+        text: fmtTs(clip.start) + ' - ' + fmtTs(clip.end) + ' (' + fmtDuration(clip.duration) + ')'
+      }));
+      item.appendChild(body);
+      var actions = el('div', { className: 'an-merge-actions' });
+      actions.appendChild(queueButton('\u2191', 'Move up', index === 0, function () {
+        moveSelected(index, -1);
+      }));
+      actions.appendChild(queueButton('\u2193', 'Move down', index === clips.length - 1, function () {
+        moveSelected(index, 1);
+      }));
+      actions.appendChild(queueButton('\u00d7', 'Remove', false, function () {
+        removeSelected(clip.clip_id);
+      }));
+      item.appendChild(actions);
+      list.appendChild(item);
+    });
+    host.appendChild(list);
+    host.appendChild(el('p', {
+      className: 'an-merge-total',
+      text: clips.length + (clips.length === 1 ? ' clip' : ' clips') + ' · total ' + fmtDuration(selectedDuration())
+    }));
+  }
+
+  function updateRenderBar() {
+    var count = state.selectedOrder.length;
+    var merged = state.renderMode === 'merged';
+    $('anSelectedCount').textContent = count
+      ? count + (count === 1 ? ' clip selected.' : ' clips selected.')
+      : 'No clips selected.';
+    $('anCompilationField').hidden = !merged;
+    $('anMergeQueue').hidden = !merged;
+    $('anMergeHint').hidden = !(merged && count < 2);
+    $('anRenderBtn').disabled = count === 0 || !!state.renderPoll || (merged && count < 2);
+    renderMergeQueue();
+  }
+
+  function setRenderProgress(percent, status, isError) {
+    var wrap = $('anRenderProgressWrap');
+    wrap.hidden = false;
+    var value = clamp(Number(percent) || 0, 0, 100);
+    $('anRenderProgressFill').style.width = value + '%';
+    $('anRenderProgressBar').setAttribute('aria-valuenow', String(Math.round(value)));
+    var statusNode = $('anRenderStatus');
+    statusNode.textContent = status || '';
+    statusNode.style.color = isError ? 'var(--an-danger)' : '';
+  }
+
+  async function startRender() {
+    var analysis = state.analysis;
+    if (!analysis) return;
+    var clipIds = state.selectedOrder.slice();
+    if (!clipIds.length) {
+      toast('Select at least one clip to render.', 'error');
+      return;
+    }
+    var merged = state.renderMode === 'merged';
+    if (merged && clipIds.length < 2) {
+      toast('Select at least 2 clips to merge.', 'error');
+      return;
+    }
+    var payload = {
+      clip_ids: clipIds,
+      aspect_ratio: $('anAspectRatio').value,
+      workspace_name: $('anWorkspaceName').value.trim() || 'Analyze Picks',
+      render_mode: merged ? 'merged' : 'individual'
+    };
+    if (merged) {
+      var title = $('anCompilationTitle').value.trim();
+      if (title) payload.compilation_title = title;
+    }
+    var button = $('anRenderBtn');
+    button.disabled = true;
+    $('anRenderResults').hidden = true;
+    $('anRenderResults').textContent = '';
+    setRenderProgress(0, 'Starting render...');
+    try {
+      var job = await api('/api/analyze/' + encodeURIComponent(analysis.analysis_id) + '/render-selected', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      pollRender(job.job_id);
+    } catch (error) {
+      setRenderProgress(0, error.message || 'Could not start rendering.', true);
+      button.disabled = false;
+    }
+  }
+
+  function stopRenderPoll() {
+    if (state.renderPoll) {
+      clearInterval(state.renderPoll);
+      state.renderPoll = null;
+    }
+  }
+
+  function pollRender(jobId) {
+    stopRenderPoll();
+    var tick = async function () {
+      var job = null;
+      try {
+        job = await api('/api/analyze/render-jobs/' + encodeURIComponent(jobId));
+      } catch (error) {
+        stopRenderPoll();
+        $('anRenderBtn').disabled = false;
+        setRenderProgress(0, error.message || 'Could not read the render job.', true);
+        return;
+      }
+      var stage = String(job.stage || job.status || 'rendering').replace(/_/g, ' ');
+      setRenderProgress(job.progress, stage.charAt(0).toUpperCase() + stage.slice(1) + '...');
+      if (job.status === 'completed') {
+        stopRenderPoll();
+        $('anRenderBtn').disabled = false;
+        setRenderProgress(100, 'Render complete.');
+        renderRenderResults(job);
+        return;
+      }
+      if (job.status === 'failed') {
+        stopRenderPoll();
+        $('anRenderBtn').disabled = false;
+        setRenderProgress(0, job.error || 'Render failed.', true);
+        return;
+      }
+    };
+    tick();
+    state.renderPoll = setInterval(tick, 1500);
+    updateRenderBar();
+  }
+
+  function renderRenderResults(job) {
+    var host = $('anRenderResults');
+    while (host.firstChild) host.removeChild(host.firstChild);
+    var results = Array.isArray(job.results) ? job.results : [];
+    results.forEach(function (result) {
+      var link = el('a', {
+        text: result.title || result.filename || 'Clip',
+        attrs: { href: result.url || '#', target: '_blank', rel: 'noopener noreferrer' }
+      });
+      host.appendChild(link);
+      var info = [];
+      if (Array.isArray(result.merged_clip_ids) && result.merged_clip_ids.length) {
+        info.push(result.merged_clip_ids.length + ' clips merged');
+      }
+      if (result.duration) info.push(fmtDuration(result.duration));
+      if (info.length) host.appendChild(el('span', { className: 'an-render-info', text: info.join(' · ') }));
+    });
+    if (job.workspace_id) {
+      var workspaceLink = el('a', {
+        text: 'Open rendered clips in Workspace',
+        attrs: { href: '/#vault-project/' + encodeURIComponent(job.workspace_id) }
+      });
+      host.appendChild(workspaceLink);
+    }
+    host.hidden = false;
+  }
+
+  /* ---------------- trimmer ---------------- */
+
+  function clipSegments(analysis, from, to) {
+    return (analysis.transcript || []).filter(function (segment) {
+      return Number(segment.end) > from && Number(segment.start) < to;
+    });
+  }
+
+  function setTrimValues(start, end) {
+    var trim = state.trim;
+    if (!trim) return;
+    var lo = trim.lo;
+    var hi = trim.hi;
+    var safeStart = clamp(Number(start) || 0, lo, Math.max(lo, hi - 1));
+    var safeEnd = clamp(Number(end) || 0, safeStart + 1, hi);
+    $('anTrimStart').value = safeStart.toFixed(1);
+    $('anTrimEnd').value = safeEnd.toFixed(1);
+    $('anTrimStartRange').value = safeStart.toFixed(1);
+    $('anTrimEndRange').value = safeEnd.toFixed(1);
+    var video = $('anTrimPreview').querySelector('video');
+    if (video) {
+      try {
+        video.currentTime = safeStart;
+      } catch (_) {
+        /* metadata not ready */
+      }
+    }
+    var ytTime = $('anTrimPreview').querySelector('.an-yt-time');
+    var ytLink = $('anTrimPreview').querySelector('.an-yt-link');
+    if (ytTime) ytTime.textContent = fmtTs(safeStart);
+    if (ytLink && state.analysis && state.analysis.video_id) {
+      ytLink.href = ytUrl(state.analysis.video_id, safeStart);
+    }
+  }
+
+  function renderTranscriptNav(analysis, clip) {
+    var host = $('anTranscriptList');
+    while (host.firstChild) host.removeChild(host.firstChild);
+    var trim = state.trim;
+    var from = Math.max(0, Number(clip.start) - 30);
+    var to = Number(clip.end) + 30;
+    if (trim) {
+      from = Math.max(trim.lo, from);
+      to = Math.min(trim.hi, to);
+    }
+    var segments = clipSegments(analysis, from, to).slice(0, 80);
+    if (!segments.length) {
+      host.appendChild(el('p', { className: 'an-empty', text: 'No transcript segments near this clip.' }));
+      return;
+    }
+    segments.forEach(function (segment) {
+      var row = el('div', { className: 'an-seg' });
+      row.appendChild(el('span', { className: 'an-seg-time', text: fmtTs(segment.start) }));
+      row.appendChild(el('span', { className: 'an-seg-text', text: segment.text }));
+      var actions = el('div', { className: 'an-seg-actions' });
+      var startBtn = el('button', { text: 'Set start', attrs: { type: 'button' } });
+      startBtn.addEventListener('click', function () {
+        setTrimValues(Number(segment.start), Number($('anTrimEnd').value));
+      });
+      var endBtn = el('button', { text: 'Set end', attrs: { type: 'button' } });
+      endBtn.addEventListener('click', function () {
+        setTrimValues(Number($('anTrimStart').value), Number(segment.end));
+      });
+      actions.appendChild(startBtn);
+      actions.appendChild(endBtn);
+      row.appendChild(actions);
+      host.appendChild(row);
+    });
+  }
+
+  function openTrimmer(clip) {
+    var analysis = state.analysis;
+    if (!analysis) return;
+    var duration = Number(analysis.duration) || 0;
+    var originalStart = Number(clip.original_start !== undefined ? clip.original_start : clip.start) || 0;
+    var originalEnd = Number(clip.original_end !== undefined ? clip.original_end : clip.end) || originalStart + 1;
+    var lo = Math.max(0, originalStart - 120);
+    var hi = originalEnd + 120;
+    if (duration > 0) hi = Math.min(duration, hi);
+    state.trim = { clip: clip, lo: lo, hi: hi };
+
+    $('anTrimTitle').value = clip.title || '';
+    $('anTrimError').hidden = true;
+    $('anTrimError').textContent = '';
+    $('anTrimStart').min = lo.toFixed(1);
+    $('anTrimStart').max = hi.toFixed(1);
+    $('anTrimEnd').min = lo.toFixed(1);
+    $('anTrimEnd').max = hi.toFixed(1);
+    $('anTrimStartRange').min = lo.toFixed(1);
+    $('anTrimStartRange').max = hi.toFixed(1);
+    $('anTrimEndRange').min = lo.toFixed(1);
+    $('anTrimEndRange').max = hi.toFixed(1);
+    $('anTrimRangeHint').textContent =
+      'Allowed window: ' + fmtTs(lo) + ' - ' + fmtTs(hi) + ' (up to 120s beyond the original clip bounds).';
+
+    mountPlayer($('anTrimPreview'), analysis);
+    setTrimValues(clip.start, clip.end);
+    renderTranscriptNav(analysis, clip);
+
+    var dialog = $('anTrimmerModal');
+    if (typeof dialog.showModal === 'function') {
+      if (!dialog.open) dialog.showModal();
+    } else {
+      dialog.setAttribute('open', 'open');
+    }
+    $('anTrimTitle').focus();
+  }
+
+  function closeTrimmer() {
+    var dialog = $('anTrimmerModal');
+    if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+    else dialog.removeAttribute('open');
+    state.trim = null;
+  }
+
+  function applyTrimPreset(seconds) {
+    var trim = state.trim;
+    if (!trim) return;
+    var start = Number($('anTrimStart').value);
+    var end = Number($('anTrimEnd').value);
+    setTrimValues(Math.max(trim.lo, start - seconds), Math.min(trim.hi, end + seconds));
+  }
+
+  async function saveTrim() {
+    var trim = state.trim;
+    var analysis = state.analysis;
+    if (!trim || !analysis) return;
+    var start = Number($('anTrimStart').value);
+    var end = Number($('anTrimEnd').value);
+    var errorNode = $('anTrimError');
+    errorNode.hidden = true;
+    if (!isFinite(start) || !isFinite(end)) {
+      errorNode.textContent = 'Start and end must be numbers.';
+      errorNode.hidden = false;
+      return;
+    }
+    if (end - start < 1) {
+      errorNode.textContent = 'The clip must be at least 1 second long.';
+      errorNode.hidden = false;
+      return;
+    }
+    var button = $('anTrimSaveBtn');
+    button.disabled = true;
+    try {
+      var updated = await api('/api/analyze/' + encodeURIComponent(analysis.analysis_id) + '/clips/' + encodeURIComponent(trim.clip.clip_id), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          start: Number(start.toFixed(3)),
+          end: Number(end.toFixed(3)),
+          title: $('anTrimTitle').value.trim()
+        })
+      });
+      applyClipUpdate(updated);
+      closeTrimmer();
+      toast('Clip updated.');
+    } catch (error) {
+      errorNode.textContent = error.message || 'Could not save the clip.';
+      errorNode.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  /* ---------------- history ---------------- */
+
+  function renderHistory(items) {
+    var host = $('anHistoryList');
+    while (host.firstChild) host.removeChild(host.firstChild);
+    $('anHistoryEmpty').hidden = items.length > 0;
+    if (!items.length) {
+      $('anHistoryEmpty').textContent = state.historyQuery
+        ? 'No saved analysis matches that search.'
+        : 'No saved analyses yet. Start one above.';
+      return;
+    }
+    items.forEach(function (item) {
+      var card = el('div', { className: 'an-history-item' });
+      card.appendChild(el('h4', { className: 'an-history-title', text: item.video_title || 'Video' }));
+      var meta = [item.clip_count + ' clips'];
+      if (item.marked_count) meta.push(item.marked_count + ' marked');
+      if (item.duration) meta.push(fmtDuration(item.duration));
+      if (item.created_at) meta.push(fmtDate(item.created_at));
+      card.appendChild(el('p', { className: 'an-history-meta', text: meta.join(' · ') }));
+      var badges = metaBadgeLabels(item);
+      if (badges.length) card.appendChild(buildBadgeRow(badges));
+      var snippets = (item.matched_snippets || []).slice(0, 2);
+      if (snippets.length) {
+        var box = el('div', { className: 'an-history-snippets' });
+        snippets.forEach(function (snippet) {
+          box.appendChild(el('span', { text: snippet }));
+        });
+        card.appendChild(box);
+      }
+      var actions = el('div', { className: 'an-history-actions' });
+      actions.appendChild(smallButton('Load', async function (event) {
+        var button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await loadAnalysis(item.analysis_id);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch (error) {
+          toast(error.message || 'Could not load that analysis.', 'error');
+        } finally {
+          button.disabled = false;
+        }
+      }));
+      actions.appendChild(smallButton('Delete', async function (event) {
+        if (!window.confirm('Delete the saved analysis "' + (item.video_title || 'Video') + '"?')) return;
+        var button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await api('/api/analyze/' + encodeURIComponent(item.analysis_id), { method: 'DELETE' });
+          if (state.analysis && state.analysis.analysis_id === item.analysis_id) clearAnalysisView();
+          await loadHistory();
+          toast('Analysis deleted.');
+        } catch (error) {
+          button.disabled = false;
+          toast(error.message || 'Could not delete that analysis.', 'error');
+        }
+      }));
+      card.appendChild(actions);
+      host.appendChild(card);
+    });
+  }
+
+  async function loadHistory() {
+    try {
+      var data = await api('/api/analyze/history?q=' + encodeURIComponent(state.historyQuery));
+      renderHistory(Array.isArray(data.items) ? data.items : []);
+    } catch (error) {
+      toast(error.message || 'Could not load analysis history.', 'error');
+    }
+  }
+
+  /* ---------------- events & init ---------------- */
+
+  function initEvents() {
+    $('anThemeToggle').addEventListener('click', function () {
+      applyTheme(currentTheme() === 'light' ? 'dark' : 'light', true);
+    });
+
+    $('anForm').addEventListener('submit', startAnalysis);
+
+    $('anUploadBtn').addEventListener('click', function () {
+      $('anFileInput').click();
+    });
+    $('anFileInput').addEventListener('change', function (event) {
+      var file = event.target.files && event.target.files[0];
+      if (file) uploadFile(file);
+    });
+    $('anUploadClear').addEventListener('click', function () {
+      state.upload = null;
+      renderUploadChip();
+    });
+
+    $('anTranscriptBtn').addEventListener('click', function () {
+      $('anTranscriptInput').click();
+    });
+    $('anTranscriptInput').addEventListener('change', function (event) {
+      var file = event.target.files && event.target.files[0];
+      if (file) uploadTranscript(file);
+    });
+    $('anTranscriptClear').addEventListener('click', removeTranscript);
+
+    $('anRenderMode').addEventListener('change', function (event) {
+      state.renderMode = event.target.value === 'merged' ? 'merged' : 'individual';
+      updateRenderBar();
+    });
+
+    $('anJobCancelBtn').addEventListener('click', async function () {
+      var jobId = state.jobId;
+      if (!jobId) {
+        toast('No active job to cancel.', 'error');
+        return;
+      }
+      try {
+        await api('/api/analyze/jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST' });
+        toast('Cancelling analysis...');
+      } catch (error) {
+        toast(error.message || 'Could not cancel the job.', 'error');
+      }
+    });
+
+    $('anClipSearch').addEventListener('input', function (event) {
+      state.filters.search = event.target.value;
+      renderClipList();
+    });
+    $('anScoreFilter').addEventListener('change', function (event) {
+      state.filters.score = event.target.value;
+      renderClipList();
+    });
+    $('anSort').addEventListener('change', function (event) {
+      state.filters.sort = event.target.value;
+      renderClipList();
+    });
+    $('anMarkedOnly').addEventListener('change', function (event) {
+      state.filters.markedOnly = event.target.checked;
+      renderClipList();
+    });
+
+    $('anCopyTimestampsBtn').addEventListener('click', async function () {
+      try {
+        await exportAnalysis('timestamps', { copy: true });
+      } catch (error) {
+        toast(error.message || 'Could not copy timestamps.', 'error');
+      }
+    });
+    $('anCopyMarkdownBtn').addEventListener('click', async function () {
+      try {
+        await exportAnalysis('markdown', { copy: true });
+      } catch (error) {
+        toast(error.message || 'Could not copy the Markdown.', 'error');
+      }
+    });
+    $('anDownloadJsonBtn').addEventListener('click', async function () {
+      try {
+        await exportAnalysis('json');
+      } catch (error) {
+        toast(error.message || 'Could not export JSON.', 'error');
+      }
+    });
+    $('anDownloadSrtBtn').addEventListener('click', async function () {
+      try {
+        await exportAnalysis('srt');
+      } catch (error) {
+        toast(error.message || 'Could not export SRT.', 'error');
+      }
+    });
+
+    $('anDeleteAnalysisBtn').addEventListener('click', async function () {
+      var analysis = state.analysis;
+      if (!analysis) return;
+      if (!window.confirm('Delete this saved analysis?')) return;
+      try {
+        await api('/api/analyze/' + encodeURIComponent(analysis.analysis_id), { method: 'DELETE' });
+        clearAnalysisView();
+        await loadHistory();
+        toast('Analysis deleted.');
+      } catch (error) {
+        toast(error.message || 'Could not delete the analysis.', 'error');
+      }
+    });
+
+    $('anRenderBtn').addEventListener('click', startRender);
+
+    $('anHistorySearch').addEventListener('input', function (event) {
+      state.historyQuery = event.target.value;
+      clearTimeout(state.historyTimer);
+      state.historyTimer = setTimeout(loadHistory, 260);
+    });
+
+    $('anTrimStart').addEventListener('change', function (event) {
+      setTrimValues(Number(event.target.value), Number($('anTrimEnd').value));
+    });
+    $('anTrimEnd').addEventListener('change', function (event) {
+      setTrimValues(Number($('anTrimStart').value), Number(event.target.value));
+    });
+    $('anTrimStartRange').addEventListener('input', function (event) {
+      setTrimValues(Number(event.target.value), Number($('anTrimEnd').value));
+    });
+    $('anTrimEndRange').addEventListener('input', function (event) {
+      setTrimValues(Number($('anTrimStart').value), Number(event.target.value));
+    });
+    document.querySelectorAll('[data-preset]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        applyTrimPreset(Number(button.getAttribute('data-preset')) || 15);
+      });
+    });
+    $('anTrimSaveBtn').addEventListener('click', saveTrim);
+    $('anTrimCancelBtn').addEventListener('click', closeTrimmer);
+    $('anTrimmerCloseBtn').addEventListener('click', closeTrimmer);
+    $('anTrimmerModal').addEventListener('close', function () {
+      state.trim = null;
+    });
+
+    initHeatmapEvents();
+  }
+
+  function init() {
+    applyTheme(currentTheme(), false);
+    initEvents();
+    loadHistory();
+
+    var hash = window.location.hash || '';
+    var match = /(?:^#a=|^#an-)([0-9a-f]{8,32})$/i.exec(hash);
+    if (match) {
+      loadAnalysis(match[1]).catch(function (error) {
+        toast(error.message || 'Could not load that analysis.', 'error');
+      });
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Analyze &amp; Curate | Luna</title>
+  <meta name="theme-color" content="#0a0a0a" />
+  <link rel="icon" type="image/png" href="/assets/logo-app.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    (function () {
+      var theme = 'dark';
+      try {
+        var saved = window.localStorage.getItem('luna_ui_theme');
+        if (saved === 'light' || saved === 'dark') theme = saved;
+      } catch (_) {}
+      document.documentElement.setAttribute('data-theme', theme);
+    })();
+  </script>
+  <link rel="stylesheet" href="/assets/ui/analyze.css?v={{ASSET_VERSION}}" />
+</head>
+
+<body>
+  <header class="an-topbar">
+    <a class="an-brand" href="/" aria-label="Back to Luna home">
+      <img src="/assets/logo-app.png" alt="" class="an-brand-logo" />
+      <span class="an-brand-name">Luna</span>
+    </a>
+    <span class="an-topbar-divider" aria-hidden="true"></span>
+    <span class="an-topbar-title">Analyze &amp; Curate</span>
+    <div class="an-topbar-spacer"></div>
+    <a class="an-ghost-btn" href="/">Back to Luna</a>
+    <button type="button" id="anThemeToggle" class="an-ghost-btn an-theme-toggle" aria-label="Switch to light theme">
+      <span id="anThemeToggleLabel">Light</span>
+    </button>
+  </header>
+
+  <main class="an-main">
+    <section class="an-panel an-setup" aria-labelledby="anSetupHeading">
+      <div class="an-setup-head">
+        <h1 id="anSetupHeading">Analyze before you render</h1>
+        <p class="an-muted">
+          Map audience retention, curate clips, and export timestamps without producing a single MP4.
+        </p>
+      </div>
+
+      <form id="anForm" class="an-form" novalidate>
+        <div class="an-field">
+          <label for="anUrl">YouTube link</label>
+          <input id="anUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+            placeholder="https://www.youtube.com/watch?v=..." />
+        </div>
+
+        <div class="an-upload-row">
+          <button type="button" id="anUploadBtn" class="an-btn an-btn-soft">Upload local video</button>
+          <input id="anFileInput" type="file" class="an-visually-hidden"
+            accept="video/mp4,video/quicktime,video/x-matroska,video/webm" tabindex="-1" aria-hidden="true" />
+          <div id="anUploadChip" class="an-chip" hidden>
+            <span class="an-chip-dot" aria-hidden="true"></span>
+            <span id="anUploadName" class="an-chip-name"></span>
+            <span id="anUploadMeta" class="an-chip-meta"></span>
+            <button type="button" id="anUploadClear" class="an-chip-clear" aria-label="Remove uploaded video">Remove</button>
+          </div>
+        </div>
+        <p class="an-hint">
+          Use a YouTube link or a local upload. Local uploads need a non-YouTube transcription provider in Luna
+          Settings.
+        </p>
+
+        <div class="an-range-row">
+          <div class="an-field">
+            <label for="anRangeStart">Range start <span class="an-optional">optional</span></label>
+            <input id="anRangeStart" type="text" class="an-input" inputmode="numeric" autocomplete="off"
+              spellcheck="false" placeholder="00:00" aria-describedby="anRangeHint" />
+          </div>
+          <div class="an-field">
+            <label for="anRangeEnd">Range end <span class="an-optional">optional</span></label>
+            <input id="anRangeEnd" type="text" class="an-input" inputmode="numeric" autocomplete="off"
+              spellcheck="false" placeholder="00:00" aria-describedby="anRangeHint" />
+          </div>
+        </div>
+        <p id="anRangeHint" class="an-hint">
+          Analyze only part of a long video. Use MM:SS, HH:MM:SS, or seconds. Leave both empty for the whole video.
+        </p>
+
+        <div class="an-upload-row">
+          <button type="button" id="anTranscriptBtn" class="an-btn an-btn-soft">Upload transcript (.srt / .txt)</button>
+          <input id="anTranscriptInput" type="file" class="an-visually-hidden" accept=".srt,.txt,text/plain"
+            tabindex="-1" aria-hidden="true" />
+          <div id="anTranscriptChip" class="an-chip" hidden>
+            <span class="an-chip-dot" aria-hidden="true"></span>
+            <span id="anTranscriptName" class="an-chip-name"></span>
+            <span id="anTranscriptMeta" class="an-chip-meta"></span>
+            <button type="button" id="anTranscriptClear" class="an-chip-clear"
+              aria-label="Remove uploaded transcript">Remove</button>
+          </div>
+        </div>
+        <p class="an-hint">
+          Skip YouTube captions and Whisper when you already have subtitles. Timestamped .txt lines such as
+          [00:12] text work too.
+        </p>
+
+        <div class="an-form-grid">
+          <div class="an-field">
+            <label for="anNumClips">Clips</label>
+            <select id="anNumClips">
+              <option value="3">3</option>
+              <option value="5" selected>5</option>
+              <option value="8">8</option>
+              <option value="10">10</option>
+              <option value="15">15</option>
+            </select>
+          </div>
+          <div class="an-field">
+            <label for="anLanguage">Clip language</label>
+            <select id="anLanguage">
+              <option value="id">Indonesian</option>
+              <option value="en">English</option>
+            </select>
+          </div>
+          <div class="an-field">
+            <label for="anZeroApi">Highlight scoring</label>
+            <select id="anZeroApi">
+              <option value="auto">Auto</option>
+              <option value="true">Zero-API (local only)</option>
+              <option value="false">Use AI provider</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="an-form-actions">
+          <p id="anFormError" class="an-error" role="alert" hidden></p>
+          <button type="submit" id="anStartBtn" class="an-btn an-btn-primary">Start analysis</button>
+        </div>
+      </form>
+
+      <div id="anJobPanel" class="an-job" hidden aria-live="polite">
+        <div class="an-job-head">
+          <span id="anJobStage" class="an-job-stage">Queued</span>
+          <span id="anJobPercent" class="an-job-percent">0%</span>
+        </div>
+        <div class="an-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+          id="anJobProgressBar">
+          <span id="anJobProgressFill" class="an-progress-fill"></span>
+        </div>
+        <div class="an-job-row">
+          <p id="anJobMessage" class="an-muted an-job-message">Waiting to start...</p>
+          <button type="button" id="anJobCancelBtn" class="an-btn an-btn-danger-soft">Cancel</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="anAnalysisView" hidden aria-labelledby="anTitle">
+      <header class="an-analysis-head">
+        <div class="an-analysis-head-text">
+          <h2 id="anTitle" class="an-title">Analysis</h2>
+          <p id="anMeta" class="an-muted an-meta"></p>
+          <div id="anMetaBadges" class="an-meta-badges" hidden></div>
+        </div>
+        <div class="an-analysis-head-actions">
+          <a id="anSourceLink" class="an-ghost-btn" href="/" target="_blank" rel="noopener noreferrer" hidden>Open source</a>
+          <button type="button" id="anDeleteAnalysisBtn" class="an-btn an-btn-danger-soft">Delete analysis</button>
+        </div>
+      </header>
+
+      <div class="an-two-col">
+        <section class="an-panel an-stage" aria-labelledby="anSummaryHeading">
+          <h3 id="anSummaryHeading" class="an-panel-title">Video summary</h3>
+          <p id="anSummary" class="an-summary"></p>
+
+          <div class="an-heatmap-wrap">
+            <div class="an-heatmap-head">
+              <span class="an-label">Audience retention</span>
+              <span id="anPlayheadLabel" class="an-muted an-playhead-label">00:00</span>
+            </div>
+            <div id="anHeatmap" class="an-heatmap" tabindex="0" role="slider" aria-label="Audience retention timeline"
+              aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <svg id="anHeatmapSvg" class="an-heatmap-svg" viewBox="0 0 1000 120" preserveAspectRatio="none"
+                aria-hidden="true"></svg>
+              <span id="anHeatmapPlayhead" class="an-heatmap-playhead" hidden></span>
+            </div>
+            <p id="anHeatmapEmpty" class="an-hint" hidden>No retention heatmap was returned for this video. Click the
+              transcript or a clip time to move the playhead.</p>
+          </div>
+
+          <div id="anPreview" class="an-preview"></div>
+        </section>
+
+        <aside class="an-panel an-export" aria-labelledby="anExportHeading">
+          <h3 id="anExportHeading" class="an-panel-title">Export</h3>
+          <div class="an-field">
+            <label for="anTsStyle">Timestamp style</label>
+            <select id="anTsStyle">
+              <option value="only">Only timestamps</option>
+              <option value="with_title">With title</option>
+              <option value="youtube_chapters">YouTube chapters</option>
+            </select>
+          </div>
+          <div class="an-field">
+            <label for="anExportScope">Scope</label>
+            <select id="anExportScope">
+              <option value="all">All clips</option>
+              <option value="marked">Marked only</option>
+            </select>
+          </div>
+          <div class="an-export-actions">
+            <button type="button" id="anCopyTimestampsBtn" class="an-btn an-btn-soft">Copy timestamps</button>
+            <button type="button" id="anCopyMarkdownBtn" class="an-btn an-btn-soft">Copy all (Markdown)</button>
+            <button type="button" id="anDownloadJsonBtn" class="an-btn an-btn-soft">Download JSON</button>
+            <button type="button" id="anDownloadSrtBtn" class="an-btn an-btn-soft">Download .srt</button>
+          </div>
+          <p class="an-hint">
+            Timestamps use the selected style; Markdown, JSON, and SRT follow the chosen scope.
+          </p>
+        </aside>
+      </div>
+
+      <section class="an-clips-section" aria-labelledby="anClipsHeading">
+        <div class="an-clips-head">
+          <h3 id="anClipsHeading" class="an-panel-title">Curated clips <span id="anClipCount" class="an-count"></span></h3>
+          <div class="an-clips-filters">
+            <input id="anClipSearch" type="search" class="an-input" placeholder="Search titles, transcripts, quotes" />
+            <select id="anScoreFilter" aria-label="Filter by score">
+              <option value="all">All scores</option>
+              <option value="high">High 90%+</option>
+              <option value="midlow">Mid / low (&lt; 90%)</option>
+            </select>
+            <select id="anSort" aria-label="Sort clips">
+              <option value="virality">Virality</option>
+              <option value="chronological">Chronological</option>
+              <option value="duration">Duration</option>
+              <option value="marked">Marked first</option>
+            </select>
+            <label class="an-check">
+              <input id="anMarkedOnly" type="checkbox" />
+              <span>Marked only</span>
+            </label>
+          </div>
+        </div>
+        <div id="anClipList" class="an-clip-list"></div>
+        <p id="anClipsEmpty" class="an-empty" hidden>No clips match the current filters.</p>
+      </section>
+
+      <section class="an-render-bar" aria-labelledby="anRenderHeading">
+        <div class="an-render-text">
+          <h3 id="anRenderHeading" class="an-panel-title">Render selected to Luna</h3>
+          <p id="anSelectedCount" class="an-muted">No clips selected.</p>
+          <p id="anMergeHint" class="an-hint" hidden>Select at least 2 clips to merge.</p>
+          <div id="anRenderProgressWrap" class="an-render-progress" hidden>
+            <div class="an-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+              id="anRenderProgressBar">
+              <span id="anRenderProgressFill" class="an-progress-fill"></span>
+            </div>
+            <span id="anRenderStatus" class="an-muted"></span>
+          </div>
+          <div id="anRenderResults" class="an-render-results" hidden></div>
+        </div>
+        <div class="an-render-controls">
+          <div class="an-field">
+            <label for="anAspectRatio">Aspect ratio</label>
+            <select id="anAspectRatio">
+              <option value="9:16">9:16 Vertical</option>
+              <option value="3:4">3:4 Portrait</option>
+              <option value="1:1">1:1 Square</option>
+              <option value="16:9">16:9 Landscape</option>
+              <option value="original">Original</option>
+            </select>
+          </div>
+          <div class="an-field">
+            <label for="anWorkspaceName">Workspace name</label>
+            <input id="anWorkspaceName" type="text" class="an-input" value="Analyze Picks" maxlength="80" />
+          </div>
+          <div class="an-field">
+            <label for="anRenderMode">Render mode</label>
+            <select id="anRenderMode">
+              <option value="individual">Individual clips</option>
+              <option value="merged">Merged compilation (1 MP4)</option>
+            </select>
+          </div>
+          <div class="an-field" id="anCompilationField" hidden>
+            <label for="anCompilationTitle">Compilation title</label>
+            <input id="anCompilationTitle" type="text" class="an-input" maxlength="120" placeholder="Optional" />
+          </div>
+          <button type="button" id="anRenderBtn" class="an-btn an-btn-primary">Render selected</button>
+        </div>
+        <div id="anMergeQueue" class="an-merge-queue" hidden></div>
+      </section>
+    </section>
+
+    <section class="an-panel an-history" aria-labelledby="anHistoryHeading">
+      <div class="an-history-head">
+        <h2 id="anHistoryHeading" class="an-panel-title">Previously analyzed videos</h2>
+        <input id="anHistorySearch" type="search" class="an-input" placeholder="Search saved analyses" />
+      </div>
+      <div id="anHistoryList" class="an-history-list"></div>
+      <p id="anHistoryEmpty" class="an-empty">No saved analyses yet. Start one above.</p>
+    </section>
+  </main>
+
+  <dialog id="anTrimmerModal" class="an-modal" aria-labelledby="anTrimmerHeading">
+    <div class="an-modal-head">
+      <h2 id="anTrimmerHeading" class="an-title">Trim clip</h2>
+      <button type="button" id="anTrimmerCloseBtn" class="an-icon-btn" aria-label="Close trimmer">&#10005;</button>
+    </div>
+    <div class="an-modal-body">
+      <div class="an-field">
+        <label for="anTrimTitle">Clip title</label>
+        <input id="anTrimTitle" type="text" class="an-input" maxlength="200" />
+      </div>
+
+      <div id="anTrimPreview" class="an-preview an-preview-trim"></div>
+
+      <div class="an-trim-times">
+        <div class="an-field">
+          <label for="anTrimStart">Start (seconds)</label>
+          <input id="anTrimStart" type="number" class="an-input" step="0.1" min="0" />
+          <input id="anTrimStartRange" type="range" class="an-range" step="0.1" />
+        </div>
+        <div class="an-field">
+          <label for="anTrimEnd">End (seconds)</label>
+          <input id="anTrimEnd" type="number" class="an-input" step="0.1" min="0" />
+          <input id="anTrimEndRange" type="range" class="an-range" step="0.1" />
+        </div>
+      </div>
+
+      <div class="an-trim-presets" role="group" aria-label="Extend clip bounds">
+        <span class="an-label">Extend context</span>
+        <button type="button" class="an-btn an-btn-soft an-btn-xs" data-preset="15">&plusmn;15s</button>
+        <button type="button" class="an-btn an-btn-soft an-btn-xs" data-preset="30">&plusmn;30s</button>
+        <button type="button" class="an-btn an-btn-soft an-btn-xs" data-preset="60">&plusmn;1m</button>
+        <button type="button" class="an-btn an-btn-soft an-btn-xs" data-preset="120">&plusmn;2m</button>
+      </div>
+      <p id="anTrimRangeHint" class="an-hint"></p>
+
+      <div class="an-transcript-nav">
+        <h3 class="an-panel-title">Transcript context</h3>
+        <div id="anTranscriptList" class="an-transcript-list"></div>
+      </div>
+
+      <p id="anTrimError" class="an-error" role="alert" hidden></p>
+    </div>
+    <div class="an-modal-foot">
+      <button type="button" id="anTrimCancelBtn" class="an-btn an-btn-soft">Cancel</button>
+      <button type="button" id="anTrimSaveBtn" class="an-btn an-btn-primary">Save clip</button>
+    </div>
+  </dialog>
+
+  <div id="anToast" class="an-toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/assets/ui/analyze.js?v={{ASSET_VERSION}}" defer></script>
+</body>
+
+</html>
