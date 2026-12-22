@@ -477,7 +477,7 @@ class TestLogin(unittest.TestCase):
             with patch.object(acp, "resolve_binary", return_value="/bin/agy"):
                 status = acp.get_status("default")
             self.assertEqual(set(status), {
-                "binary_found", "binary_path", "active_profile", "profiles", "authenticated_hint", "error",
+                "binary_found", "binary_path", "active_profile", "profiles", "authenticated_hint", "error", "install_supported", "install_running",
             })
             self.assertTrue(status["binary_found"])
             self.assertIsNone(status["error"])
@@ -522,7 +522,7 @@ class TestRoutes(unittest.TestCase):
             res = self.client.get("/api/antigravity/status")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(set(res.json()), {
-            "binary_found", "binary_path", "active_profile", "profiles", "authenticated_hint", "error",
+            "binary_found", "binary_path", "active_profile", "profiles", "authenticated_hint", "error", "install_supported", "install_running",
         })
 
     def test_login_route_returns_auth_url_and_conflict(self):

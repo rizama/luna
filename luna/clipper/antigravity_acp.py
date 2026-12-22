@@ -10,12 +10,17 @@ starts one child process, so a cancel or timeout can always tear it down cleanly
 import json
 import os
 import re
+import secrets
 import selectors
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
-from typing import Any, Dict, List, Optional
+import urllib.error
+import urllib.request
+from typing import Any, Callable, Dict, List, Optional
 
 from .config import (
     antigravity_bin,
@@ -30,6 +35,25 @@ _BINARY_NAMES = ("agy", "antigravity")
 _LOGIN_LOCK = threading.Lock()
 _LOGIN_SESSIONS: Dict[str, "_LoginSession"] = {}
 _AUTH_URL_RE = re.compile(r"https://[^\s\"'<>]+")
+_INSTALL_JOB_ID_RE = re.compile(r"^[a-f0-9]{8,32}$")
+_INSTALL_LOCK = threading.Lock()
+_INSTALL_JOBS: Dict[str, Dict[str, Any]] = {}
+_INSTALL_ACTIVE_JOB: Optional[str] = None
+_INSTALL_MAX_JOBS = 20
+_INSTALL_DOWNLOAD_MAX_BYTES = 2 * 1024 * 1024
+_INSTALL_DOWNLOAD_TIMEOUT_S = 30.0
+_INSTALL_EXEC_TIMEOUT_S = 300.0
+_INSTALL_URLS = {
+    "windows": "https://antigravity.google/cli/install.ps1",
+    "posix": "https://antigravity.google/cli/install.sh",
+}
+_ENV_PERSISTER: Optional[Callable[[Dict[str, str]], None]] = None
+_INSTALL_MESSAGES = {
+    "download_error": "Gagal mengunduh installer resmi Antigravity CLI. Coba lagi atau isi Binary Path manual.",
+    "install_error": "Instalasi gagal (jaringan/izin eksekusi). Coba install manual atau isi Binary Path.",
+    "timeout": "Instalasi Antigravity CLI melebihi batas waktu. Coba lagi atau isi Binary Path manual.",
+    "not_found": "Installer selesai tetapi Antigravity CLI tidak ditemukan. Isi Binary Path manual.",
+}
 
 
 class AntigravityError(RuntimeError):
@@ -46,18 +70,59 @@ def normalize_profile(value: Optional[str]) -> str:
     return cleaned
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _is_executable_file(path: str) -> bool:
+    if not os.path.isfile(path):
+        return False
+    if _is_windows():
+        return True
+    return os.access(path, os.X_OK)
+
+
+def _default_binary_candidates() -> List[str]:
+    if _is_windows():
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        profile = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+        return [
+            os.path.join(local, "agy", "bin", "agy.exe"),
+            os.path.join(profile, ".local", "bin", "agy.exe"),
+        ]
+    home = os.path.expanduser("~")
+    return [
+        os.path.join(home, ".local", "bin", "agy"),
+        os.path.join(home, ".local", "bin", "antigravity"),
+    ]
+
+
+def _scan_installed_binary() -> Optional[str]:
+    for name in _BINARY_NAMES:
+        found = shutil.which(name)
+        if found and _is_executable_file(found):
+            return found
+    for candidate in _default_binary_candidates():
+        if _is_executable_file(candidate):
+            return candidate
+    return None
+
+
 def resolve_binary(explicit: Optional[str] = None) -> Optional[str]:
     """Find the official Antigravity binary: explicit path, then agy, then antigravity on PATH."""
     configured = (explicit or "").strip() or antigravity_bin()
     if configured:
         expanded = os.path.expanduser(configured)
         if os.path.sep in expanded or (os.altsep and os.altsep in expanded):
-            return expanded if os.path.isfile(expanded) and os.access(expanded, os.X_OK) else None
+            return expanded if _is_executable_file(expanded) else None
         return shutil.which(expanded)
     for name in _BINARY_NAMES:
         found = shutil.which(name)
         if found:
             return found
+    for candidate in _default_binary_candidates():
+        if _is_executable_file(candidate):
+            return candidate
     return None
 
 
@@ -154,8 +219,301 @@ def get_status(profile: Optional[str] = None) -> Dict[str, Any]:
         "active_profile": active,
         "profiles": profiles,
         "authenticated_hint": profile_looks_authenticated(active) or _environment_auth_available(),
+        "install_supported": is_install_supported(),
+        "install_running": is_install_running(),
         "error": None if binary else "Antigravity CLI not found. Install it or set ANTIGRAVITY_BIN.",
     }
+
+
+# ---------------------------------------------------------------------------
+# Opt-in Antigravity CLI installer (official Google script, hard-coded HTTPS)
+# ---------------------------------------------------------------------------
+
+
+def _platform_key() -> Optional[str]:
+    if _is_windows():
+        return "windows"
+    if sys.platform == "darwin" or sys.platform.startswith("linux"):
+        return "posix"
+    return None
+
+
+def _install_shell() -> Optional[str]:
+    if _is_windows():
+        for name in ("powershell", "pwsh"):
+            if shutil.which(name):
+                return name
+        return None
+    if shutil.which("bash"):
+        return "bash"
+    return None
+
+
+def is_install_supported() -> bool:
+    """True when this OS has the runtime shell the official installer needs."""
+    return _platform_key() is not None and _install_shell() is not None
+
+
+def is_install_running() -> bool:
+    with _INSTALL_LOCK:
+        active = _INSTALL_ACTIVE_JOB
+        job = _INSTALL_JOBS.get(active) if active else None
+        return bool(job and job.get("status") == "running")
+
+
+def set_env_persister(persister: Optional[Callable[[Dict[str, str]], None]]) -> None:
+    """Register the .env writer used after a successful install (keeps app lock)."""
+    global _ENV_PERSISTER
+    _ENV_PERSISTER = persister
+
+
+def _persist_antigravity_bin(path: str, persister: Optional[Callable[[Dict[str, str]], None]] = None) -> None:
+    writer = persister or _ENV_PERSISTER
+    if writer is None:
+        from ..app import _update_env_file as writer
+    writer({"ANTIGRAVITY_BIN": path})
+    os.environ["ANTIGRAVITY_BIN"] = path
+
+
+def _new_install_job_id() -> str:
+    return secrets.token_hex(6)
+
+
+def _install_job_snapshot(job: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "stage": job["stage"],
+        "message": job["message"],
+        "binary_found": bool(job.get("binary_path")),
+        "binary_path": job.get("binary_path"),
+    }
+
+
+def get_install_job(job_id: str) -> Optional[Dict[str, Any]]:
+    """Return a job snapshot, raising ValueError for malformed ids."""
+    cleaned = str(job_id or "").strip()
+    if not _INSTALL_JOB_ID_RE.fullmatch(cleaned):
+        raise ValueError("job_id tidak valid")
+    with _INSTALL_LOCK:
+        job = _INSTALL_JOBS.get(cleaned)
+        return _install_job_snapshot(job) if job else None
+
+
+def _update_install_job(job_id: str, **fields: Any) -> None:
+    with _INSTALL_LOCK:
+        job = _INSTALL_JOBS.get(job_id)
+        if job is not None:
+            job.update(fields)
+
+
+def _cleanup_install_jobs() -> None:
+    with _INSTALL_LOCK:
+        while len(_INSTALL_JOBS) > _INSTALL_MAX_JOBS:
+            for key in list(_INSTALL_JOBS):
+                if key != _INSTALL_ACTIVE_JOB and _INSTALL_JOBS[key].get("status") != "running":
+                    _INSTALL_JOBS.pop(key, None)
+                    break
+            else:
+                break
+
+
+def _download_install_script(url: str) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": "Luna-Antigravity-Installer"})
+    with urllib.request.urlopen(request, timeout=_INSTALL_DOWNLOAD_TIMEOUT_S) as response:
+        final_url = response.geturl() if hasattr(response, "geturl") else url
+        if not str(final_url).lower().startswith("https://"):
+            raise AntigravityError("Installer URL tidak aman")
+        status = getattr(response, "status", None) or response.getcode()
+        if status != 200:
+            raise AntigravityError(f"HTTP {status}")
+        length_header = response.headers.get("Content-Length") if response.headers else None
+        if length_header and length_header.isdigit() and int(length_header) > _INSTALL_DOWNLOAD_MAX_BYTES:
+            raise AntigravityError("Skrip installer terlalu besar")
+        chunks: List[bytes] = []
+        total = 0
+        while True:
+            chunk = response.read(64 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _INSTALL_DOWNLOAD_MAX_BYTES:
+                raise AntigravityError("Skrip installer terlalu besar")
+            chunks.append(chunk)
+    script = b"".join(chunks)
+    if not script.strip():
+        raise AntigravityError("Skrip installer kosong")
+    return script
+
+
+def _installer_command(script_path: str) -> List[str]:
+    if _is_windows():
+        shell = _install_shell()
+        if not shell:
+            raise AntigravityError("PowerShell tidak ditemukan")
+        return [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script_path]
+    shell = _install_shell()
+    if not shell:
+        raise AntigravityError("bash tidak ditemukan")
+    return [shell, script_path]
+
+
+def _run_installer_job(
+    job_id: str,
+    url: str,
+    persister: Optional[Callable[[Dict[str, str]], None]] = None,
+) -> None:
+    temp_dir: Optional[str] = None
+    try:
+        _update_install_job(
+            job_id,
+            stage="downloading",
+            message="Mengunduh installer resmi Antigravity CLI...",
+        )
+        try:
+            script = _download_install_script(url)
+        except Exception:
+            _update_install_job(
+                job_id,
+                status="error",
+                stage="error",
+                message=_INSTALL_MESSAGES["download_error"],
+            )
+            return
+
+        temp_dir = tempfile.mkdtemp(prefix="luna-agy-install-")
+        suffix = ".ps1" if _is_windows() else ".sh"
+        script_path = os.path.join(temp_dir, "install" + suffix)
+        with open(script_path, "wb") as handle:
+            handle.write(script)
+
+        _update_install_job(
+            job_id,
+            stage="installing",
+            message="Menjalankan installer resmi Antigravity CLI...",
+        )
+        cmd = _installer_command(script_path)
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            _update_install_job(
+                job_id,
+                status="error",
+                stage="error",
+                message=_INSTALL_MESSAGES["install_error"],
+            )
+            return
+        try:
+            returncode = proc.wait(timeout=_INSTALL_EXEC_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            _terminate_tree(proc)
+            _update_install_job(
+                job_id,
+                status="error",
+                stage="error",
+                message=_INSTALL_MESSAGES["timeout"],
+            )
+            return
+        if returncode != 0:
+            _update_install_job(
+                job_id,
+                status="error",
+                stage="error",
+                message=_INSTALL_MESSAGES["install_error"],
+            )
+            return
+
+        _update_install_job(
+            job_id,
+            stage="verifying",
+            message="Memeriksa lokasi Antigravity CLI...",
+        )
+        binary = _scan_installed_binary()
+        if not binary:
+            _update_install_job(
+                job_id,
+                status="error",
+                stage="error",
+                message=_INSTALL_MESSAGES["not_found"],
+            )
+            return
+        try:
+            _persist_antigravity_bin(binary, persister)
+        except Exception:
+            _update_install_job(
+                job_id,
+                status="error",
+                stage="error",
+                binary_path=binary,
+                message=f"Antigravity CLI ditemukan di {binary}, tetapi gagal menyimpan ANTIGRAVITY_BIN ke .env. Isi Binary Path manual.",
+            )
+            return
+        _update_install_job(
+            job_id,
+            status="done",
+            stage="done",
+            message="Antigravity CLI berhasil dipasang.",
+            binary_path=binary,
+        )
+    except Exception:
+        _update_install_job(
+            job_id,
+            status="error",
+            stage="error",
+            message=_INSTALL_MESSAGES["install_error"],
+        )
+    finally:
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        global _INSTALL_ACTIVE_JOB
+        with _INSTALL_LOCK:
+            if _INSTALL_ACTIVE_JOB == job_id:
+                _INSTALL_ACTIVE_JOB = None
+
+
+def start_install(
+    persister: Optional[Callable[[Dict[str, str]], None]] = None,
+) -> Dict[str, Any]:
+    """Start the official opt-in installer in a background thread."""
+    global _INSTALL_ACTIVE_JOB
+    platform_key = _platform_key()
+    if not is_install_supported():
+        raise AntigravityError(
+            "Instalasi otomatis tidak didukung pada platform ini. Silakan install manual atau isi Binary Path."
+        )
+    with _INSTALL_LOCK:
+        active = _INSTALL_ACTIVE_JOB
+        existing = _INSTALL_JOBS.get(active) if active else None
+        if existing and existing.get("status") == "running":
+            raise AntigravityError("Instalasi Antigravity CLI sedang berjalan.")
+        job_id = _new_install_job_id()
+        while job_id in _INSTALL_JOBS:
+            job_id = _new_install_job_id()
+        job = {
+            "job_id": job_id,
+            "status": "running",
+            "stage": "starting",
+            "message": "Memulai instalasi Antigravity CLI...",
+            "binary_path": None,
+        }
+        _INSTALL_JOBS[job_id] = job
+        _INSTALL_ACTIVE_JOB = job_id
+        snapshot = _install_job_snapshot(job)
+    _cleanup_install_jobs()
+    url = _INSTALL_URLS[platform_key or "posix"]
+    worker = threading.Thread(
+        target=_run_installer_job,
+        args=(job_id, url, persister),
+        daemon=True,
+        name=f"antigravity-install-{job_id}",
+    )
+    worker.start()
+    return {"ok": True, **snapshot}
 
 
 def _relative_dir_args(dirs: Dict[str, str]) -> List[str]:

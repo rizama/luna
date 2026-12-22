@@ -7073,6 +7073,14 @@ let antigravityProfiles = ['default'];
 let antigravityActionBusy = false;
 let antigravityProfileCreating = false;
 let antigravityStatusReqSeq = 0;
+let antigravityLastStatus = null;
+let antigravityInstallModalOpen = false;
+let antigravityInstallFocusBeforeModal = null;
+let antigravityInstallPollTimer = null;
+let antigravityInstallPollFailures = 0;
+let antigravityInstallPollGeneration = 0;
+const ANTIGRAVITY_INSTALL_POLL_MS = 1500;
+const ANTIGRAVITY_INSTALL_MAX_FAILURES = 3;
 
 function getSelectedAntigravityProfile() {
   return (document.getElementById('selectAntigravityProfile')?.value || 'default').trim() || 'default';
@@ -7156,11 +7164,27 @@ function setAntigravityActionStatus(text, tone) {
   el.className = `luna-setting-status-line w-full font-mono ${toneClass}`;
 }
 
+function updateAntigravityInstallButton(statusData) {
+  const btn = document.getElementById('btnAntigravityInstall');
+  if (!btn) return;
+  const data = statusData || antigravityLastStatus || {};
+  const supported = Boolean(data.install_supported);
+  const running = antigravityActionBusy || Boolean(data.install_running);
+  const visible = supported && (!data.binary_found || running);
+  btn.classList.toggle('hidden', !visible);
+  btn.hidden = !visible;
+  btn.disabled = running;
+  btn.setAttribute('aria-busy', running ? 'true' : 'false');
+  btn.textContent = running ? 'Menginstal...' : 'Install Antigravity CLI';
+}
+
 function setAntigravityBusy(busyAction) {
   antigravityActionBusy = Boolean(busyAction);
   const loginBtn = document.getElementById('btnAntigravityLogin');
   const testBtn = document.getElementById('btnAntigravityTest');
   const completeBtn = document.getElementById('btnAntigravityCompleteLogin');
+  const refreshBtn = document.getElementById('btnAntigravityRefreshStatus');
+  const installing = busyAction === 'install';
   if (loginBtn) {
     loginBtn.disabled = antigravityActionBusy;
     loginBtn.setAttribute('aria-busy', busyAction === 'login' ? 'true' : 'false');
@@ -7175,6 +7199,9 @@ function setAntigravityBusy(busyAction) {
     completeBtn.disabled = antigravityActionBusy;
     completeBtn.textContent = busyAction === 'login' ? 'Menyelesaikan...' : 'Selesaikan Login';
   }
+  if (refreshBtn && installing) refreshBtn.disabled = true;
+  else if (refreshBtn && !antigravityActionBusy) refreshBtn.disabled = false;
+  updateAntigravityInstallButton(antigravityLastStatus);
 }
 
 function setAntigravityLoginCodeRow(visible) {
@@ -7206,6 +7233,8 @@ async function loadAntigravityStatus(profileOverride) {
       );
       return;
     }
+    antigravityLastStatus = data;
+    updateAntigravityInstallButton(data);
     renderAntigravityProfileItems(Array.isArray(data.profiles) ? data.profiles : ['default']);
     if (!data.binary_found) {
       setAntigravityStatusBadge(
@@ -7237,6 +7266,151 @@ async function loadAntigravityStatus(profileOverride) {
     if (reqId === antigravityStatusReqSeq && refreshBtn) {
       refreshBtn.disabled = false;
     }
+  }
+}
+
+function openAntigravityInstallModal() {
+  if (antigravityActionBusy) return;
+  const modal = document.getElementById('antigravityInstallModal');
+  if (!modal) return;
+  antigravityInstallFocusBeforeModal = document.activeElement instanceof HTMLElement
+    ? document.activeElement
+    : document.getElementById('btnAntigravityInstall');
+  antigravityInstallModalOpen = true;
+  modal.classList.remove('hidden');
+  const cancelBtn = document.getElementById('btnAntigravityInstallCancel');
+  (cancelBtn || document.getElementById('antigravityInstallModalBox'))?.focus({ preventScroll: true });
+}
+
+function closeAntigravityInstallModal(restoreFocus = true) {
+  const modal = document.getElementById('antigravityInstallModal');
+  if (modal) modal.classList.add('hidden');
+  antigravityInstallModalOpen = false;
+  if (restoreFocus) {
+    const target = document.getElementById('btnAntigravityInstall') || antigravityInstallFocusBeforeModal;
+    if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
+  }
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || !antigravityInstallModalOpen) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  closeAntigravityInstallModal();
+}, true);
+
+function stopAntigravityInstallPolling() {
+  antigravityInstallPollGeneration += 1;
+  if (antigravityInstallPollTimer) {
+    clearTimeout(antigravityInstallPollTimer);
+    antigravityInstallPollTimer = null;
+  }
+  antigravityInstallPollFailures = 0;
+}
+
+async function finishAntigravityInstallSuccess(data) {
+  stopAntigravityInstallPolling();
+  const binaryPath = String(data?.binary_path || '').trim();
+  if (binaryPath) {
+    const binInput = document.getElementById('inputAntigravityBin');
+    if (binInput) binInput.value = binaryPath;
+    if (typeof savedSettingsSnapshot !== 'undefined' && savedSettingsSnapshot) {
+      savedSettingsSnapshot.antigravity_bin = binaryPath;
+    }
+  }
+  setAntigravityBusy(null);
+  setAntigravityActionStatus(
+    `✓ ${data?.message || 'Antigravity CLI berhasil dipasang.'} Klik Login dengan Google untuk melanjutkan.`,
+    'success'
+  );
+  if (typeof syncSettingsDirtyState === 'function') syncSettingsDirtyState();
+  await loadAntigravityStatus();
+  updateAntigravityInstallButton(antigravityLastStatus);
+}
+
+function finishAntigravityInstallError(message) {
+  stopAntigravityInstallPolling();
+  setAntigravityBusy(null);
+  setAntigravityActionStatus(
+    `✗ ${message || 'Instalasi gagal.'} Coba lagi atau isi Binary Path manual.`,
+    'error'
+  );
+  updateAntigravityInstallButton(antigravityLastStatus);
+}
+
+function pollAntigravityInstall(jobId) {
+  stopAntigravityInstallPolling();
+  const generation = antigravityInstallPollGeneration;
+  const schedule = () => {
+    if (generation !== antigravityInstallPollGeneration) return;
+    antigravityInstallPollTimer = setTimeout(poll, ANTIGRAVITY_INSTALL_POLL_MS);
+  };
+  const poll = async () => {
+    if (generation !== antigravityInstallPollGeneration) return;
+    try {
+      const res = await fetch(`/api/antigravity/install/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+      if (generation !== antigravityInstallPollGeneration) return;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 404) {
+          finishAntigravityInstallError(data.detail || 'Job instalasi tidak ditemukan.');
+          return;
+        }
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      antigravityInstallPollFailures = 0;
+      if (data.status === 'done') {
+        await finishAntigravityInstallSuccess(data);
+        return;
+      }
+      if (data.status === 'error') {
+        finishAntigravityInstallError(data.message || 'Instalasi gagal.');
+        return;
+      }
+      setAntigravityActionStatus(data.message || 'Menginstal Antigravity CLI...', 'busy');
+      schedule();
+    } catch (err) {
+      if (generation !== antigravityInstallPollGeneration) return;
+      antigravityInstallPollFailures += 1;
+      if (antigravityInstallPollFailures >= ANTIGRAVITY_INSTALL_MAX_FAILURES) {
+        finishAntigravityInstallError('Tidak dapat memantau progres instalasi.');
+        return;
+      }
+      schedule();
+    }
+  };
+  poll();
+}
+
+async function confirmAntigravityInstall() {
+  closeAntigravityInstallModal(false);
+  if (antigravityActionBusy) return;
+  setAntigravityBusy('install');
+  setAntigravityActionStatus('Menyiapkan instalasi Antigravity CLI...', 'busy');
+  try {
+    const res = await fetch('/api/antigravity/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false || !data.job_id) {
+      const errMsg = res.status === 409
+        ? (data.detail || 'Instalasi Antigravity CLI sedang berjalan.')
+        : (data.detail || 'Gagal memulai instalasi Antigravity CLI.');
+      if (res.status === 409) {
+        setAntigravityBusy(null);
+        setAntigravityActionStatus(errMsg, 'busy');
+        updateAntigravityInstallButton(antigravityLastStatus);
+      } else {
+        finishAntigravityInstallError(errMsg);
+      }
+      return;
+    }
+    setAntigravityActionStatus(data.message || 'Memulai instalasi Antigravity CLI...', 'busy');
+    pollAntigravityInstall(data.job_id);
+  } catch (err) {
+    finishAntigravityInstallError('Tidak dapat menghubungi endpoint instalasi Antigravity.');
   }
 }
 
