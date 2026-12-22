@@ -571,18 +571,37 @@ class _LoginSession:
         self.error: Optional[str] = None
         self.url_ready = threading.Event()
         self.done = threading.Event()
+        self._pending_url: Optional[str] = None
+        self._url_timer: Optional[threading.Timer] = None
         self._timer = threading.Timer(timeout_s, self._expire)
         self._timer.daemon = True
         self._timer.start()
         self._reader = threading.Thread(target=self._pump, daemon=True)
         self._reader.start()
 
+    def _confirm_pending_url(self, url: str) -> None:
+        if self.auth_url is None and self._pending_url == url:
+            self.auth_url = url
+            self.url_ready.set()
+
+    def _cancel_pending_url(self) -> None:
+        self._pending_url = None
+        if self._url_timer is not None:
+            self._url_timer.cancel()
+            self._url_timer = None
+
+    def _accept_url(self, url: str) -> None:
+        self._cancel_pending_url()
+        if self.auth_url is None and url:
+            self.auth_url = url
+            self.url_ready.set()
+
     def _pump(self) -> None:
         buf = ""
         try:
             stream = self.proc.stdout
             while True:
-                chunk = stream.read(1024)
+                chunk = stream.read(1)
                 if not chunk:
                     break
                 text = chunk.decode("utf-8", "replace") if isinstance(chunk, (bytes, bytearray)) else str(chunk)
@@ -592,12 +611,24 @@ class _LoginSession:
                     match = _AUTH_URL_RE.search(cleaned)
                     if match:
                         url = match.group(0).rstrip(".,);")
-                        if url:
-                            self.auth_url = url
-                            self.url_ready.set()
+                        if match.end() < len(cleaned):
+                            self._accept_url(url)
+                        else:
+                            self._pending_url = url
+                            if self._url_timer is not None:
+                                self._url_timer.cancel()
+                            timer = threading.Timer(0.15, self._confirm_pending_url, args=(url,))
+                            timer.daemon = True
+                            self._url_timer = timer
+                            timer.start()
+                    else:
+                        self._cancel_pending_url()
         except Exception:
             pass
         finally:
+            if self.auth_url is None and self._pending_url:
+                self._accept_url(self._pending_url)
+            self._cancel_pending_url()
             self.url_ready.set()
 
     def _expire(self) -> None:
@@ -619,6 +650,7 @@ def _remove_session(profile: str, session: "_LoginSession") -> None:
 
 def _close_session(profile: str, session: "_LoginSession") -> None:
     session._timer.cancel()
+    session._cancel_pending_url()
     session.done.set()
     _remove_session(profile, session)
     for stream in (session.proc.stdin, session.proc.stdout):
