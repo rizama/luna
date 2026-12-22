@@ -5,135 +5,400 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Analyze &amp; Curate | Luna</title>
-  <meta name="theme-color" content="#0a0a0a" />
+  <meta name="theme-color" content="#000000" />
   <link rel="icon" type="image/png" href="/assets/logo-app.png" />
+  <link rel="apple-touch-icon" href="/assets/logo-app.png" />
+
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Sora:wght@600;700;800&display=swap"
+    rel="stylesheet" />
+
+  <link rel="stylesheet" href="/assets/ui/luna.css?v={{ASSET_VERSION}}" />
   <script>
     (function () {
-      var theme = 'dark';
+      var navLayout = 'side';
       try {
-        var saved = window.localStorage.getItem('luna_ui_theme');
-        if (saved === 'light' || saved === 'dark') theme = saved;
+        var savedLayout = window.localStorage.getItem('luna_nav_layout');
+        if (savedLayout === 'side' || savedLayout === 'top') navLayout = savedLayout;
       } catch (_) {}
-      document.documentElement.setAttribute('data-theme', theme);
+      document.documentElement.setAttribute('data-nav-layout', navLayout);
+    })();
+    (function () {
+      var uiTheme = 'dark';
+      try {
+        var savedTheme = window.localStorage.getItem('luna_ui_theme');
+        if (savedTheme === 'light' || savedTheme === 'dark') uiTheme = savedTheme;
+      } catch (_) {}
+      document.documentElement.setAttribute('data-theme', uiTheme);
+    })();
+    (function () {
+      var TARGET_BASE_WIDTH = 1150;
+      var TARGET_MIN_HEIGHT = 610;
+      var MAX_UI_ZOOM = 1.85;
+      function applyLunaUiScale() {
+        var vw = window.innerWidth || document.documentElement.clientWidth || TARGET_BASE_WIDTH;
+        var vh = window.innerHeight || document.documentElement.clientHeight || TARGET_MIN_HEIGHT;
+        var zoom = 1;
+        if (vw > TARGET_BASE_WIDTH) {
+          var byWidth = vw / TARGET_BASE_WIDTH;
+          var byHeight = Math.max(1, vh / TARGET_MIN_HEIGHT);
+          zoom = Math.min(MAX_UI_ZOOM, byWidth, byHeight);
+          zoom = Math.round(zoom * 1000) / 1000;
+        }
+        document.documentElement.style.setProperty('--luna-ui-zoom', String(zoom));
+        document.documentElement.style.zoom = String(zoom);
+      }
+      window.__lunaApplyUiScale = applyLunaUiScale;
+      window.__getLunaUiScale = function () {
+        var z = parseFloat(document.documentElement.style.zoom || '1');
+        return (!isNaN(z) && z > 0) ? z : 1;
+      };
+      applyLunaUiScale();
+      window.addEventListener('resize', applyLunaUiScale);
     })();
   </script>
   <link rel="stylesheet" href="/assets/ui/analyze.css?v={{ASSET_VERSION}}" />
 </head>
 
-<body>
-  <header class="an-topbar">
-    <a class="an-brand" href="/" aria-label="Back to Luna home">
-      <img src="/assets/logo-app.png" alt="" class="an-brand-logo" />
-      <span class="an-brand-name">Luna</span>
-    </a>
-    <span class="an-topbar-divider" aria-hidden="true"></span>
-    <span class="an-topbar-title">Analyze &amp; Curate</span>
-    <div class="an-topbar-spacer"></div>
-    <a class="an-ghost-btn" href="/">Back to Luna</a>
-    <button type="button" id="anThemeToggle" class="an-ghost-btn an-theme-toggle" aria-label="Switch to light theme">
-      <span id="anThemeToggleLabel">Light</span>
-    </button>
+<body class="an-body">
+
+  <div id="studioBackgroundContainer" data-bg-id="obsidian" data-bg-type="obsidian">
+    <div id="studioBgCssLayer" class="studio-bg-css-layer"></div>
+    <div data-us-project="N9XzvQXu7fA5SY2ewADJ" data-us-dpi="1" data-us-fps="35" data-us-scale="1"
+      data-us-production="true" data-us-disablemouse="true" data-us-disablemobile="true" style="display: none;"></div>
+  </div>
+
+  <!-- Mobile Sidebar Trigger (Side layout < 768px only) -->
+  <button type="button" id="lunaMobileMenuTrigger" class="luna-mobile-sb-trigger" aria-label="Open sidebar">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect width="18" height="18" x="3" y="3" rx="5"></rect>
+      <path d="M9 3v18"></path>
+    </svg>
+  </button>
+
+  <!-- Sidebar Overlay Scrim & Unified Collapsible Sidebar (Side layout mode) -->
+  <div id="lunaSidebarScrim" class="luna-sb-scrim"></div>
+
+  <aside id="lunaSidebar" class="luna-sidebar" aria-label="Sidebar navigation">
+    <div class="luna-sb-brand-row">
+      <button type="button" id="sbBrandToggleBtn" class="luna-sb-brand-btn" aria-label="Open sidebar"
+        aria-expanded="false">
+        <span class="luna-sb-icon-slot">
+          <span class="luna-sb-logo-wrap">
+            <img src="/assets/logo-app.png" alt="Luna" class="luna-sb-logo-img" />
+          </span>
+          <span class="luna-sb-panel-swap" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+              stroke-linecap="round" stroke-linejoin="round">
+              <rect width="18" height="18" x="3" y="3" rx="5"></rect>
+              <path d="M9 3v18"></path>
+            </svg>
+          </span>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span class="luna-sb-brand-title">Luna</span>
+        </span>
+        <span class="luna-sb-pill-tip" aria-hidden="true">Open sidebar</span>
+      </button>
+
+      <button type="button" id="sbCloseBtn" class="luna-sb-close-btn" aria-label="Close sidebar">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect width="18" height="18" x="3" y="3" rx="5"></rect>
+          <path d="M9 3v18"></path>
+        </svg>
+        <span class="luna-sb-pill-tip" aria-hidden="true">Close sidebar</span>
+      </button>
+    </div>
+
+    <div class="luna-sb-divider"></div>
+
+    <nav class="luna-sb-nav-group" aria-label="Primary sections">
+      <a href="/" id="sbNavCreate" class="luna-sb-nav-row" data-tooltip="Create" aria-label="Create"
+        style="text-decoration:none">
+        <span class="luna-sb-icon-slot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14"></path>
+            <path d="M5 12h14"></path>
+          </svg>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span>Create</span>
+        </span>
+      </a>
+
+      <a href="/#vault" id="sbNavVault" class="luna-sb-nav-row" data-tooltip="Workspace" aria-label="Workspace"
+        style="text-decoration:none">
+        <span class="luna-sb-icon-slot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path
+              d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z">
+            </path>
+          </svg>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span>Workspace</span>
+        </span>
+      </a>
+
+      <a href="/analyze" id="sbNavAnalyze" class="luna-sb-nav-row is-active" aria-current="page"
+        data-tooltip="Analyze &amp; Curate" aria-label="Analyze &amp; Curate" style="text-decoration:none">
+        <span class="luna-sb-icon-slot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 3v18h18"></path>
+            <path d="M7 14l3-4 3 3 4-6"></path>
+          </svg>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span>Analyze</span>
+        </span>
+      </a>
+    </nav>
+
+    <div id="lunaSbMiddle" class="luna-sb-middle">
+      <div class="luna-sb-middle-inner">
+        <div class="luna-sb-section-label">Workspaces</div>
+        <div id="sbWorkspacesList" class="luna-sb-project-list"></div>
+      </div>
+    </div>
+
+    <div class="luna-sb-footer">
+      <a href="/#guide" id="sbNavGuide" class="luna-sb-nav-row" data-tooltip="Guide" aria-label="Guide"
+        style="text-decoration:none">
+        <span class="luna-sb-icon-slot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 7v14"></path>
+            <path
+              d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z">
+            </path>
+          </svg>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span>Guide</span>
+        </span>
+      </a>
+
+      <a href="/#settings" id="sbNavSettings" class="luna-sb-nav-row" data-tooltip="Settings"
+        aria-label="Settings" style="text-decoration:none">
+        <span class="luna-sb-icon-slot">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path
+              d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z">
+            </path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+        </span>
+        <span class="luna-sb-label-clip">
+          <span>Settings</span>
+        </span>
+      </a>
+
+      <div class="luna-sb-nav-row luna-sb-theme-row" id="sbThemeRow" data-tooltip="Theme: Dark">
+        <button type="button" id="sbThemeIconBtn" class="luna-sb-icon-slot luna-sb-theme-icon-btn"
+          aria-label="Switch to Light mode">
+          <svg class="luna-sb-theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path>
+            <path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path>
+            <path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path>
+            <path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path>
+            <path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+          <svg class="luna-sb-theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+        </button>
+
+        <div class="luna-sb-label-clip luna-sb-theme-clip">
+          <span class="luna-sb-theme-label">Theme</span>
+          <div class="luna-sb-theme-seg" role="group" aria-label="Theme">
+            <span class="luna-sb-theme-thumb" aria-hidden="true"></span>
+            <button type="button" id="sbThemeDarkBtn" class="luna-sb-theme-btn is-active" aria-pressed="true">Dark</button>
+            <button type="button" id="sbThemeLightBtn" class="luna-sb-theme-btn" aria-pressed="false">Light</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div id="lunaRailSpaceTooltip" class="luna-sb-pill-tip luna-sb-space-tip" aria-hidden="true">Open sidebar</div>
+
+  <header class="pill-nav-container">
+    <nav class="pill-nav" aria-label="Main navigation">
+      <a href="/" class="nav-brand">
+        <img src="/assets/logo-app.png" alt="Luna" class="nav-logo-img" />
+        <span class="nav-brand-title">Luna</span>
+      </a>
+
+      <div class="pill-divider"></div>
+
+      <div class="t-tabs" role="tablist" id="mainTabList">
+        <span class="t-tabs-pill" id="mainTabsPill" aria-hidden="true"></span>
+        <a href="/" id="tabBtnStudio" class="t-tab" style="text-decoration:none"><span>Studio</span></a>
+        <a href="/#clipper" id="tabBtnClipper" class="t-tab" style="text-decoration:none"><span>AI Clipper</span></a>
+        <a href="/#vault" id="tabBtnVault" class="t-tab" style="text-decoration:none"><span>Workspace</span></a>
+        <a href="/analyze" id="tabBtnAnalyze" class="t-tab active" aria-current="page"
+          style="text-decoration:none"><span>Analyze</span></a>
+      </div>
+
+      <div class="pill-divider"></div>
+
+      <div class="an-nav-right">
+        <a href="/#guide" class="nav-link">Guide</a>
+        <span class="nav-dot-divider" aria-hidden="true"></span>
+        <a href="/#settings" class="nav-icon-btn" aria-label="Settings" title="Settings">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path
+              d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z">
+            </path>
+            <circle cx="12" cy="12" r="3"></circle>
+          </svg>
+        </a>
+        <button type="button" id="anTopThemeBtn" class="nav-icon-btn an-top-theme-btn"
+          aria-label="Switch to Light mode" title="Switch theme">
+          <svg class="an-top-theme-sun" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2"></path>
+            <path d="M12 20v2"></path>
+            <path d="m4.93 4.93 1.41 1.41"></path>
+            <path d="m17.66 17.66 1.41 1.41"></path>
+            <path d="M2 12h2"></path>
+            <path d="M20 12h2"></path>
+            <path d="m6.34 17.66-1.41 1.41"></path>
+            <path d="m19.07 4.93-1.41 1.41"></path>
+          </svg>
+          <svg class="an-top-theme-moon" width="14" height="14" viewBox="0 0 24 24" fill="none"
+            stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+        </button>
+      </div>
+    </nav>
   </header>
 
   <main class="an-main">
-    <section class="an-panel an-setup" aria-labelledby="anSetupHeading">
+    <section class="an-hero" aria-labelledby="anSetupHeading">
       <div class="an-setup-head">
-        <h1 id="anSetupHeading">Analyze before you render</h1>
-        <p class="an-muted">
+        <h1 id="anSetupHeading" class="luna-hero-greeting an-hero-title">Analyze before you render.</h1>
+        <p class="an-muted an-hero-sub">
           Map audience retention, curate clips, and export timestamps without producing a single MP4.
         </p>
       </div>
 
       <form id="anForm" class="an-form" novalidate>
-        <div class="an-field">
-          <label for="anUrl">YouTube link</label>
-          <input id="anUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false"
-            placeholder="https://www.youtube.com/watch?v=..." />
-        </div>
-
-        <div class="an-upload-row">
-          <button type="button" id="anUploadBtn" class="an-btn an-btn-soft">Upload local video</button>
+        <div class="hero-capsule an-hero-capsule">
+          <svg class="an-hero-link-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+          </svg>
+          <label class="an-visually-hidden" for="anUrl">YouTube link</label>
+          <input id="anUrl" class="an-hero-input" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+            placeholder="Paste a YouTube link" />
           <input id="anFileInput" type="file" class="an-visually-hidden"
             accept="video/mp4,video/quicktime,video/x-matroska,video/webm" tabindex="-1" aria-hidden="true" />
-          <div id="anUploadChip" class="an-chip" hidden>
+          <div id="anUploadChip" class="an-chip an-hero-chip" hidden>
             <span class="an-chip-dot" aria-hidden="true"></span>
             <span id="anUploadName" class="an-chip-name"></span>
             <span id="anUploadMeta" class="an-chip-meta"></span>
             <button type="button" id="anUploadClear" class="an-chip-clear" aria-label="Remove uploaded video">Remove</button>
           </div>
+          <button type="button" id="anUploadBtn" class="an-btn an-btn-soft an-hero-btn">Upload</button>
+          <button type="submit" id="anStartBtn" class="an-btn an-btn-primary an-hero-btn">Start analysis</button>
         </div>
-        <p class="an-hint">
+        <p class="an-hint an-hero-hint">
           Use a YouTube link or a local upload. Local uploads need a non-YouTube transcription provider in Luna
           Settings.
         </p>
 
-        <div class="an-range-row">
-          <div class="an-field">
-            <label for="anRangeStart">Range start <span class="an-optional">optional</span></label>
-            <input id="anRangeStart" type="text" class="an-input" inputmode="numeric" autocomplete="off"
-              spellcheck="false" placeholder="00:00" aria-describedby="anRangeHint" />
-          </div>
-          <div class="an-field">
-            <label for="anRangeEnd">Range end <span class="an-optional">optional</span></label>
-            <input id="anRangeEnd" type="text" class="an-input" inputmode="numeric" autocomplete="off"
-              spellcheck="false" placeholder="00:00" aria-describedby="anRangeHint" />
-          </div>
-        </div>
-        <p id="anRangeHint" class="an-hint">
-          Analyze only part of a long video. Use MM:SS, HH:MM:SS, or seconds. Leave both empty for the whole video.
-        </p>
+        <div class="an-setup-options opus-card">
+          <div class="an-setup-grid">
+            <div class="an-option-block">
+              <span class="an-label">Custom range</span>
+              <div class="an-range-row">
+                <div class="an-field">
+                  <label for="anRangeStart">Range start <span class="an-optional">optional</span></label>
+                  <input id="anRangeStart" type="text" class="an-input" inputmode="numeric" autocomplete="off"
+                    spellcheck="false" placeholder="00:00" aria-describedby="anRangeHint" />
+                </div>
+                <div class="an-field">
+                  <label for="anRangeEnd">Range end <span class="an-optional">optional</span></label>
+                  <input id="anRangeEnd" type="text" class="an-input" inputmode="numeric" autocomplete="off"
+                    spellcheck="false" placeholder="00:00" aria-describedby="anRangeHint" />
+                </div>
+              </div>
+              <p id="anRangeHint" class="an-hint">
+                Analyze only part of a long video. Use MM:SS, HH:MM:SS, or seconds. Leave both empty for the whole video.
+              </p>
+            </div>
 
-        <div class="an-upload-row">
-          <button type="button" id="anTranscriptBtn" class="an-btn an-btn-soft">Upload transcript (.srt / .txt)</button>
-          <input id="anTranscriptInput" type="file" class="an-visually-hidden" accept=".srt,.txt,text/plain"
-            tabindex="-1" aria-hidden="true" />
-          <div id="anTranscriptChip" class="an-chip" hidden>
-            <span class="an-chip-dot" aria-hidden="true"></span>
-            <span id="anTranscriptName" class="an-chip-name"></span>
-            <span id="anTranscriptMeta" class="an-chip-meta"></span>
-            <button type="button" id="anTranscriptClear" class="an-chip-clear"
-              aria-label="Remove uploaded transcript">Remove</button>
+            <div class="an-option-block">
+              <span class="an-label">Transcript source</span>
+              <div class="an-upload-row">
+                <button type="button" id="anTranscriptBtn" class="an-btn an-btn-soft">Upload transcript (.srt / .txt)</button>
+                <input id="anTranscriptInput" type="file" class="an-visually-hidden" accept=".srt,.txt,text/plain"
+                  tabindex="-1" aria-hidden="true" />
+                <div id="anTranscriptChip" class="an-chip" hidden>
+                  <span class="an-chip-dot" aria-hidden="true"></span>
+                  <span id="anTranscriptName" class="an-chip-name"></span>
+                  <span id="anTranscriptMeta" class="an-chip-meta"></span>
+                  <button type="button" id="anTranscriptClear" class="an-chip-clear"
+                    aria-label="Remove uploaded transcript">Remove</button>
+                </div>
+              </div>
+              <p class="an-hint">
+                Skip YouTube captions and Whisper when you already have subtitles. Timestamped .txt lines such as
+                [00:12] text work too.
+              </p>
+            </div>
           </div>
-        </div>
-        <p class="an-hint">
-          Skip YouTube captions and Whisper when you already have subtitles. Timestamped .txt lines such as
-          [00:12] text work too.
-        </p>
 
-        <div class="an-form-grid">
-          <div class="an-field">
-            <label for="anNumClips">Clips</label>
-            <select id="anNumClips">
-              <option value="3">3</option>
-              <option value="5" selected>5</option>
-              <option value="8">8</option>
-              <option value="10">10</option>
-              <option value="15">15</option>
-            </select>
-          </div>
-          <div class="an-field">
-            <label for="anLanguage">Clip language</label>
-            <select id="anLanguage">
-              <option value="id">Indonesian</option>
-              <option value="en">English</option>
-            </select>
-          </div>
-          <div class="an-field">
-            <label for="anZeroApi">Highlight scoring</label>
-            <select id="anZeroApi">
-              <option value="auto">Auto</option>
-              <option value="true">Zero-API (local only)</option>
-              <option value="false">Use AI provider</option>
-            </select>
+          <div class="an-form-grid">
+            <div class="an-field">
+              <label for="anNumClips">Clips</label>
+              <select id="anNumClips">
+                <option value="3">3</option>
+                <option value="5" selected>5</option>
+                <option value="8">8</option>
+                <option value="10">10</option>
+                <option value="15">15</option>
+              </select>
+            </div>
+            <div class="an-field">
+              <label for="anLanguage">Clip language</label>
+              <select id="anLanguage">
+                <option value="id">Indonesian</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+            <div class="an-field">
+              <label for="anZeroApi">Highlight scoring</label>
+              <select id="anZeroApi">
+                <option value="auto">Auto</option>
+                <option value="true">Zero-API (local only)</option>
+                <option value="false">Use AI provider</option>
+              </select>
+            </div>
           </div>
         </div>
 
         <div class="an-form-actions">
           <p id="anFormError" class="an-error" role="alert" hidden></p>
-          <button type="submit" id="anStartBtn" class="an-btn an-btn-primary">Start analysis</button>
         </div>
       </form>
 
@@ -154,7 +419,7 @@
     </section>
 
     <section id="anAnalysisView" hidden aria-labelledby="anTitle">
-      <header class="an-analysis-head">
+      <header class="an-analysis-head an-panel">
         <div class="an-analysis-head-text">
           <h2 id="anTitle" class="an-title">Analysis</h2>
           <p id="anMeta" class="an-muted an-meta"></p>
@@ -244,7 +509,7 @@
         <p id="anClipsEmpty" class="an-empty" hidden>No clips match the current filters.</p>
       </section>
 
-      <section class="an-render-bar" aria-labelledby="anRenderHeading">
+      <section class="an-render-bar an-panel" aria-labelledby="anRenderHeading">
         <div class="an-render-text">
           <h3 id="anRenderHeading" class="an-panel-title">Render selected to Luna</h3>
           <p id="anSelectedCount" class="an-muted">No clips selected.</p>
@@ -289,7 +554,7 @@
         <div id="anMergeQueue" class="an-merge-queue" hidden></div>
       </section>
 
-      <section id="anBrandingPanel" class="an-branding" aria-labelledby="anBrandingHeading">
+      <section id="anBrandingPanel" class="an-branding an-panel" aria-labelledby="anBrandingHeading">
         <button type="button" id="anBrandingToggle" class="an-branding-head" aria-expanded="false"
           aria-controls="anBrandingBody">
           <span class="an-branding-title">
@@ -666,6 +931,7 @@
 
   <div id="anToast" class="an-toast" role="status" aria-live="polite" hidden></div>
 
+  <script src="/assets/ui/background.js?v={{ASSET_VERSION}}"></script>
   <script src="/assets/ui/analyze.js?v={{ASSET_VERSION}}" defer></script>
 </body>
 

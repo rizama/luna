@@ -3,6 +3,7 @@
   'use strict';
 
   var THEME_KEY = 'luna_ui_theme';
+  var NAV_LAYOUT_KEY = 'luna_nav_layout';
   var MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
   var MAX_TRANSCRIPT_BYTES = 5 * 1024 * 1024;
 
@@ -165,15 +166,37 @@
     return document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
   }
 
+  function syncThemeUI() {
+    var isLight = currentTheme() === 'light';
+    var row = $('sbThemeRow');
+    if (row) row.setAttribute('data-tooltip', isLight ? 'Theme: Light' : 'Theme: Dark');
+    var iconBtn = $('sbThemeIconBtn');
+    if (iconBtn) iconBtn.setAttribute('aria-label', isLight ? 'Switch to Dark mode' : 'Switch to Light mode');
+    var darkBtn = $('sbThemeDarkBtn');
+    if (darkBtn) {
+      darkBtn.classList.toggle('is-active', !isLight);
+      darkBtn.setAttribute('aria-pressed', !isLight ? 'true' : 'false');
+    }
+    var lightBtn = $('sbThemeLightBtn');
+    if (lightBtn) {
+      lightBtn.classList.toggle('is-active', isLight);
+      lightBtn.setAttribute('aria-pressed', isLight ? 'true' : 'false');
+    }
+    var topBtn = $('anTopThemeBtn');
+    if (topBtn) topBtn.setAttribute('aria-label', isLight ? 'Switch to Dark mode' : 'Switch to Light mode');
+  }
+
   function applyTheme(theme, persist) {
     var next = theme === 'light' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', next);
-    $('anThemeToggleLabel').textContent = next === 'light' ? 'Dark' : 'Light';
-    $('anThemeToggle').setAttribute('aria-label', next === 'light' ? 'Switch to dark theme' : 'Switch to light theme');
     try {
       window.localStorage.setItem(THEME_KEY, next);
     } catch (_) {
       /* ignore */
+    }
+    syncThemeUI();
+    if (typeof window.syncStudioBackgroundForTheme === 'function') {
+      window.syncStudioBackgroundForTheme();
     }
     if (persist) {
       fetch('/api/settings', {
@@ -184,6 +207,201 @@
         /* theme still applies for this page */
       });
     }
+  }
+
+  /* ---------------- Luna shell navigation ---------------- */
+
+  function activeNavLayout() {
+    var attr = document.documentElement.getAttribute('data-nav-layout');
+    if (attr === 'side' || attr === 'top') return attr;
+    try {
+      var saved = window.localStorage.getItem(NAV_LAYOUT_KEY);
+      if (saved === 'side' || saved === 'top') return saved;
+    } catch (_) {}
+    return 'side';
+  }
+
+  function openSidebar() {
+    if (activeNavLayout() !== 'side') return;
+    var sb = $('lunaSidebar');
+    var scrim = $('lunaSidebarScrim');
+    var brandBtn = $('sbBrandToggleBtn');
+    var spaceTip = $('lunaRailSpaceTooltip');
+    if (sb) sb.classList.add('is-open');
+    if (scrim) scrim.classList.add('is-open');
+    if (brandBtn) {
+      brandBtn.setAttribute('aria-expanded', 'true');
+      brandBtn.setAttribute('aria-label', 'Luna Studio');
+    }
+    if (spaceTip) spaceTip.classList.remove('is-visible');
+  }
+
+  function closeSidebar() {
+    var sb = $('lunaSidebar');
+    var scrim = $('lunaSidebarScrim');
+    var brandBtn = $('sbBrandToggleBtn');
+    var spaceTip = $('lunaRailSpaceTooltip');
+    if (sb) sb.classList.remove('is-open');
+    if (scrim) scrim.classList.remove('is-open');
+    if (brandBtn) {
+      brandBtn.setAttribute('aria-expanded', 'false');
+      brandBtn.setAttribute('aria-label', 'Open sidebar');
+    }
+    if (spaceTip) spaceTip.classList.remove('is-visible');
+  }
+
+  function sidebarBadgeLabel(proj) {
+    var act = String((proj && proj.action) || '').toLowerCase();
+    var cat = String((proj && proj.category) || '').toLowerCase();
+    var plat = String((proj && proj.platform) || '').toLowerCase();
+    if (act.indexOf('ai_clip') !== -1 || cat.indexOf('01-ai-clips') !== -1) return 'AI Clips';
+    if (act.indexOf('mp3') !== -1 || cat.indexOf('audio') !== -1 || plat.indexOf('audio') !== -1) return 'Audio MP3';
+    if (act.indexOf('clip') !== -1 || act.indexOf('trim') !== -1 || cat.indexOf('trim') !== -1) return 'Trimmer';
+    if (plat.indexOf('instagram') !== -1 || cat.indexOf('reels') !== -1) return 'Reels';
+    if (plat.indexOf('tiktok') !== -1 || cat.indexOf('tiktok') !== -1) return 'TikTok';
+    return 'Workspace';
+  }
+
+  function projectTimestamp(proj) {
+    var raw = proj && (proj.created_at !== undefined ? proj.created_at : proj.saved_at);
+    if (typeof raw === 'number' && isFinite(raw)) return raw;
+    if (typeof raw === 'string' && raw.trim()) {
+      var num = Number(raw);
+      if (isFinite(num)) return num;
+      var parsed = Date.parse(raw);
+      if (!isNaN(parsed)) return parsed / 1000;
+    }
+    return 0;
+  }
+
+  function renderSidebarWorkspaces(projects) {
+    var listEl = $('sbWorkspacesList');
+    if (!listEl) return;
+    var list = Array.isArray(projects)
+      ? projects.filter(function (proj) { return proj && proj.project_id; })
+      : [];
+    listEl.textContent = '';
+    if (!list.length) {
+      listEl.appendChild(el('div', { className: 'luna-sb-ws-empty', text: 'No workspaces yet' }));
+      return;
+    }
+    list.sort(function (a, b) { return projectTimestamp(b) - projectTimestamp(a); });
+    list.slice(0, 12).forEach(function (proj) {
+      var btn = el('button', { className: 'luna-sb-ws-item', attrs: { type: 'button' } });
+      btn.appendChild(el('span', {
+        className: 'luna-sb-ws-title',
+        text: proj.workspace_name || proj.source_title || 'Workspace'
+      }));
+      btn.appendChild(el('span', { className: 'luna-sb-ws-chip', text: sidebarBadgeLabel(proj) }));
+      btn.addEventListener('click', function () {
+        closeSidebar();
+        window.location.href = '/#vault-project/' + encodeURIComponent(proj.project_id);
+      });
+      listEl.appendChild(btn);
+    });
+  }
+
+  async function loadSidebarWorkspaces() {
+    renderSidebarWorkspaces([]);
+    try {
+      var response = await fetch('/api/vault/projects');
+      if (!response.ok) return;
+      var data = await response.json().catch(function () { return null; });
+      renderSidebarWorkspaces(data && Array.isArray(data.projects) ? data.projects : []);
+    } catch (_) {
+      /* empty state already rendered */
+    }
+  }
+
+  function positionAnalyzeTabPill(immediate) {
+    var pill = $('mainTabsPill');
+    var tab = $('tabBtnAnalyze');
+    if (!pill || !tab || !tab.offsetWidth) return;
+    if (immediate) pill.style.transition = 'none';
+    pill.style.opacity = '1';
+    pill.style.transform = 'translateX(' + tab.offsetLeft + 'px)';
+    pill.style.width = tab.offsetWidth + 'px';
+    if (immediate) {
+      void pill.offsetHeight;
+      pill.style.transition = '';
+    }
+  }
+
+  function initShell() {
+    var sidebar = $('lunaSidebar');
+    var trigger = $('lunaMobileMenuTrigger');
+    var scrim = $('lunaSidebarScrim');
+    var brandBtn = $('sbBrandToggleBtn');
+    var closeBtn = $('sbCloseBtn');
+    var middle = $('lunaSbMiddle');
+    var spaceTip = $('lunaRailSpaceTooltip');
+
+    if (trigger) trigger.addEventListener('click', openSidebar);
+    if (scrim) scrim.addEventListener('click', closeSidebar);
+    if (closeBtn) closeBtn.addEventListener('click', closeSidebar);
+    if (brandBtn) {
+      brandBtn.addEventListener('click', function () {
+        if (!sidebar || !sidebar.classList.contains('is-open')) openSidebar();
+        else window.location.href = '/';
+      });
+    }
+
+    if ($('sbThemeIconBtn')) {
+      $('sbThemeIconBtn').addEventListener('click', function () {
+        applyTheme(currentTheme() === 'light' ? 'dark' : 'light', true);
+      });
+    }
+    if ($('anTopThemeBtn')) {
+      $('anTopThemeBtn').addEventListener('click', function () {
+        applyTheme(currentTheme() === 'light' ? 'dark' : 'light', true);
+      });
+    }
+    if ($('sbThemeDarkBtn')) {
+      $('sbThemeDarkBtn').addEventListener('click', function () { applyTheme('dark', true); });
+    }
+    if ($('sbThemeLightBtn')) {
+      $('sbThemeLightBtn').addEventListener('click', function () { applyTheme('light', true); });
+    }
+
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && sidebar && sidebar.classList.contains('is-open')) closeSidebar();
+    });
+
+    if (middle && sidebar) {
+      middle.addEventListener('click', function () {
+        if (!sidebar.classList.contains('is-open')) openSidebar();
+      });
+    }
+
+    if (middle && spaceTip) {
+      middle.addEventListener('mousemove', function (event) {
+        if ((sidebar && sidebar.classList.contains('is-open')) || activeNavLayout() !== 'side') {
+          spaceTip.classList.remove('is-visible');
+          return;
+        }
+        var scale = typeof window.__getLunaUiScale === 'function' ? window.__getLunaUiScale() : 1;
+        var scaledY = event.clientY / (scale || 1);
+        var maxHeight = window.innerHeight / (scale || 1);
+        var clampedY = Math.min(Math.max(scaledY, 72), Math.max(88, maxHeight - 64));
+        spaceTip.style.top = clampedY + 'px';
+        spaceTip.classList.add('is-visible');
+      });
+      middle.addEventListener('mouseleave', function () {
+        spaceTip.classList.remove('is-visible');
+      });
+    }
+
+    if (activeNavLayout() !== 'side') closeSidebar();
+    syncThemeUI();
+
+    positionAnalyzeTabPill(true);
+    requestAnimationFrame(function () { positionAnalyzeTabPill(true); });
+    window.addEventListener('load', function () { positionAnalyzeTabPill(true); });
+    window.addEventListener('resize', function () { positionAnalyzeTabPill(false); });
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(function () { positionAnalyzeTabPill(false); }).catch(function () {});
+    }
+    loadSidebarWorkspaces();
   }
 
   /* ---------------- upload ---------------- */
@@ -237,7 +455,7 @@
       toast(error.message || 'Upload failed.', 'error');
     } finally {
       button.disabled = false;
-      button.textContent = 'Upload video';
+      button.textContent = 'Upload';
       $('anFileInput').value = '';
     }
   }
@@ -2508,10 +2726,6 @@
   /* ---------------- events & init ---------------- */
 
   function initEvents() {
-    $('anThemeToggle').addEventListener('click', function () {
-      applyTheme(currentTheme() === 'light' ? 'dark' : 'light', true);
-    });
-
     $('anForm').addEventListener('submit', startAnalysis);
 
     $('anUploadBtn').addEventListener('click', function () {
@@ -2660,6 +2874,7 @@
 
   function init() {
     applyTheme(currentTheme(), false);
+    initShell();
     initEvents();
     loadHistory();
 
