@@ -53,6 +53,7 @@ class RenderSelectedRequest(BaseModel):
     workspace_name: str = "Analyze Picks"
     render_mode: str = "individual"
     compilation_title: Optional[str] = None
+    branding: Any = None
 
 
 def _raise_http(exc: Exception) -> None:
@@ -73,7 +74,11 @@ def _file_range_response(path: str, request: Request, media_type: str = "video/m
         return FileResponse(
             path,
             media_type=media_type,
-            headers={"Accept-Ranges": "bytes", "Cache-Control": "no-store"},
+            headers={
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
     match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header)
     if not match or file_size <= 0:
@@ -116,6 +121,7 @@ def _file_range_response(path: str, request: Request, media_type: str = "video/m
             "Content-Range": f"bytes {start}-{end}/{file_size}",
             "Content-Length": str(length),
             "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
         },
     )
 
@@ -188,6 +194,69 @@ async def api_analyze_delete_transcript(transcript_id: str):
         _raise_http(exc)
     return {"ok": True}
 
+
+async def _read_asset_upload(request: Request, filename: str, max_bytes: int, uploader):
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > max_bytes:
+                raise HTTPException(status_code=400, detail="Uploaded file exceeds the size limit.")
+        except ValueError:
+            pass
+    data = await request.body()
+    if len(data) > max_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file exceeds the size limit.")
+    try:
+        return uploader(filename, data)
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.get("/api/analyze/assets")
+async def api_analyze_assets():
+    try:
+        return analyze_service.list_branding_assets()
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.post("/api/analyze/assets/watermark")
+async def api_analyze_upload_watermark(request: Request, filename: str = ""):
+    return await _read_asset_upload(
+        request, filename, 5 * 1024 * 1024, analyze_service.upload_branding_watermark
+    )
+
+
+@router.post("/api/analyze/assets/sfx")
+async def api_analyze_upload_sfx(request: Request, filename: str = ""):
+    return await _read_asset_upload(
+        request, filename, 5 * 1024 * 1024, analyze_service.upload_branding_sfx
+    )
+
+
+@router.post("/api/analyze/assets/fonts")
+async def api_analyze_upload_font(request: Request, filename: str = ""):
+    return await _read_asset_upload(
+        request, filename, 10 * 1024 * 1024, analyze_service.upload_branding_font
+    )
+
+
+@router.get("/api/analyze/assets/{kind}/{asset_id}/file")
+async def api_analyze_asset_file(kind: str, asset_id: str, request: Request):
+    try:
+        path, media_type = analyze_service.resolve_branding_asset_file(kind, asset_id)
+    except Exception as exc:
+        _raise_http(exc)
+    return _file_range_response(path, request, media_type=media_type)
+
+
+@router.delete("/api/analyze/assets/{kind}/{asset_id}")
+async def api_analyze_delete_asset(kind: str, asset_id: str):
+    try:
+        analyze_service.delete_branding_asset(kind, asset_id)
+    except Exception as exc:
+        _raise_http(exc)
+    return {"ok": True}
 
 @router.get("/api/analyze/jobs/{job_id}")
 async def api_analyze_job(job_id: str):
@@ -306,6 +375,7 @@ async def api_analyze_render_selected(analysis_id: str, req: RenderSelectedReque
             workspace_name=req.workspace_name,
             render_mode=req.render_mode,
             compilation_title=req.compilation_title,
+            branding=req.branding,
         )
     except Exception as exc:
         _raise_http(exc)

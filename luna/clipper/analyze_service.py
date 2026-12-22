@@ -41,6 +41,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import branding_assets, branding_postprocess
 from .caption_parser import parse_transcript
 from .clipper import (
     _get_encoder_flags,
@@ -244,6 +245,39 @@ def delete_staged_transcript(transcript_id: str) -> None:
         os.remove(path)
     except OSError as exc:
         raise RuntimeError(f"Could not delete transcript: {exc}") from exc
+
+
+def _asset_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except branding_assets.AssetValidationError as exc:
+        raise AnalysisValidationError(str(exc)) from exc
+    except branding_assets.AssetNotFoundError as exc:
+        raise AnalysisNotFoundError(str(exc)) from exc
+
+
+def list_branding_assets() -> Dict[str, Any]:
+    return _asset_call(branding_assets.list_assets)
+
+
+def upload_branding_watermark(filename: str, data: bytes) -> Dict[str, Any]:
+    return _asset_call(branding_assets.upload_watermark, filename, data)
+
+
+def upload_branding_sfx(filename: str, data: bytes) -> Dict[str, Any]:
+    return _asset_call(branding_assets.upload_sfx, filename, data)
+
+
+def upload_branding_font(filename: str, data: bytes) -> Dict[str, Any]:
+    return _asset_call(branding_assets.upload_font, filename, data)
+
+
+def delete_branding_asset(kind: str, asset_id: str) -> None:
+    _asset_call(branding_assets.delete_asset, kind, asset_id)
+
+
+def resolve_branding_asset_file(kind: str, asset_id: str) -> Tuple[str, str]:
+    return _asset_call(branding_assets.resolve_asset_file, kind, asset_id)
 
 
 def _parse_range_value(value: Any, field: str) -> Optional[float]:
@@ -1369,6 +1403,7 @@ def _as_render_job_response(job: Dict[str, Any]) -> Dict[str, Any]:
         "workspace_id": job.get("workspace_id"),
         "error": job.get("error"),
         "render_mode": job.get("render_mode") or "individual",
+        "branding_applied": bool(job.get("branding_applied")),
     }
 
 
@@ -1503,6 +1538,65 @@ def _concat_rendered_clips(
     return out_path
 
 
+def _prepare_render_branding(raw: Any) -> Dict[str, Any]:
+    try:
+        cfg = branding_postprocess.normalize_branding(raw)
+    except branding_postprocess.BrandingValidationError as exc:
+        raise AnalysisValidationError(str(exc)) from exc
+    pass_active = branding_postprocess.is_custom_branding_active(cfg)
+    rename_active = branding_postprocess.filename_rename_active(cfg)
+    fonts: Dict[str, str] = {}
+
+    def _font(font_id: str) -> str:
+        try:
+            path = branding_assets.resolve_font_path(font_id)
+        except branding_assets.AssetValidationError as exc:
+            raise AnalysisValidationError(str(exc)) from exc
+        except branding_assets.AssetNotFoundError as exc:
+            raise AnalysisValidationError("Selected font was not found.") from exc
+        fonts[font_id] = path
+        return path
+
+    if cfg["headline"]["enabled"]:
+        _font(cfg["headline"]["font_id"])
+    if cfg["watermark"]["enabled"] and cfg["watermark"]["mode"] == "text":
+        _font(cfg["watermark"]["font_id"])
+    if pass_active and cfg["subtitle"]["enabled"]:
+        _font(cfg["subtitle"]["font_id"])
+
+    logo_path = None
+    if cfg["watermark"]["enabled"] and cfg["watermark"]["mode"] == "image":
+        try:
+            logo_path = branding_assets.validate_watermark_asset(cfg["watermark"]["asset_id"])
+        except branding_assets.AssetValidationError as exc:
+            raise AnalysisValidationError(str(exc)) from exc
+        except branding_assets.AssetNotFoundError as exc:
+            raise AnalysisNotFoundError("Selected watermark logo was not found. Please upload it again.") from exc
+
+    sfx_path = None
+    if cfg["audio"]["hook_sfx_enabled"]:
+        try:
+            sfx_path = branding_assets.validate_sfx_asset(cfg["audio"]["hook_sfx_asset_id"])
+        except branding_assets.AssetValidationError as exc:
+            raise AnalysisValidationError(str(exc)) from exc
+        except branding_assets.AssetNotFoundError as exc:
+            raise AnalysisNotFoundError("Selected Hook SFX was not found. Please upload it again.") from exc
+
+    def _font_resolver(font_id: str) -> str:
+        if font_id in fonts:
+            return fonts[font_id]
+        return _font(font_id)
+
+    return {
+        "config": cfg,
+        "pass_active": pass_active,
+        "rename_active": rename_active,
+        "font_resolver": _font_resolver,
+        "logo_path": logo_path,
+        "sfx_path": sfx_path,
+    }
+
+
 def create_render_job(
     analysis_id: str,
     clip_ids: List[str],
@@ -1510,8 +1604,10 @@ def create_render_job(
     workspace_name: str = "Analyze Picks",
     render_mode: str = "individual",
     compilation_title: Optional[str] = None,
+    branding: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     analysis = load_analysis(analysis_id)
+    prepared_branding = _prepare_render_branding(branding) if branding is not None else None
     aid = normalize_analysis_id(analysis.get("analysis_id") or analysis_id)
     mode = str(render_mode or "individual").strip().lower()
     if mode not in ALLOWED_RENDER_MODES:
@@ -1560,12 +1656,13 @@ def create_render_job(
         "workspace_id": None,
         "error": None,
         "render_mode": mode,
+        "branding_applied": False,
     }
     with _render_jobs_lock:
         _render_jobs[job_id] = job
     threading.Thread(
         target=_run_render_job,
-        args=(job_id, aid, wanted, ratio, ws, mode, title),
+        args=(job_id, aid, wanted, ratio, ws, mode, title, prepared_branding),
         daemon=True,
         name=f"luna-analyze-render-{job_id}",
     ).start()
@@ -1651,6 +1748,7 @@ def _save_render_files_to_vault(
     is_local: bool,
     aspect_ratio: str,
     files_for_proj: List[Dict[str, Any]],
+    burned_captions: bool = False,
 ) -> Any:
     save_kwargs = {
         "action": "ai_clip",
@@ -1666,7 +1764,7 @@ def _save_render_files_to_vault(
         "download_mode": "analyze",
         "framing_mode": "auto",
         "hook_5s": False,
-        "burn_captions": False,
+        "burn_captions": bool(burned_captions),
     }
     try:
         return app_mod._save_project_to_vault(
@@ -1683,6 +1781,40 @@ def _save_render_files_to_vault(
         )
 
 
+def _fallback_frame_size(aspect_ratio: str) -> Tuple[int, int]:
+    return {
+        "9:16": (1080, 1920),
+        "3:4": (1080, 1440),
+        "1:1": (1080, 1080),
+        "16:9": (1920, 1080),
+        "original": (1920, 1080),
+    }.get(str(aspect_ratio or "9:16"), (1080, 1920))
+
+
+def _unique_render_filename(name: str, used: set) -> str:
+    if name not in used:
+        used.add(name)
+        return name
+    stem, ext = os.path.splitext(name)
+    counter = 2
+    while f"{stem}_{counter}{ext}" in used:
+        counter += 1
+    candidate = f"{stem}_{counter}{ext}"
+    used.add(candidate)
+    return candidate
+
+
+def _move_render_output(src: str, dst: str, render_root: str) -> str:
+    filename = os.path.basename(dst)
+    if not filename or filename in (".", "..") or os.path.basename(filename) != filename:
+        raise RuntimeError("Invalid render output filename.")
+    if not _is_inside(dst, render_root):
+        raise RuntimeError("Invalid render output path.")
+    if os.path.abspath(src) != os.path.abspath(dst):
+        os.replace(src, dst)
+    return dst
+
+
 def _run_render_job(
     job_id: str,
     analysis_id: str,
@@ -1691,6 +1823,7 @@ def _run_render_job(
     workspace_name: str,
     render_mode: str = "individual",
     compilation_title: Optional[str] = None,
+    branding: Optional[Dict[str, Any]] = None,
 ) -> None:
     if render_mode == "merged":
         _run_merged_render_job(
@@ -1700,11 +1833,17 @@ def _run_render_job(
             aspect_ratio,
             workspace_name,
             compilation_title,
+            branding,
         )
         return
     app_mod = _app_module()
     render_root = os.path.join(analysis_dir_path(analysis_id), "renders", job_id)
     work_dir = os.path.join(render_root, "_src")
+    branding_cfg = branding.get("config") if branding else None
+    pass_active = bool(branding and branding.get("pass_active"))
+    rename_active = bool(branding and branding.get("rename_active"))
+    subtitle_enabled = bool(pass_active and branding_cfg and branding_cfg["subtitle"]["enabled"])
+    temp_paths: List[str] = []
     try:
         _set_render_job(job_id, status="running", stage="preparing", progress=5)
         analysis = load_analysis(analysis_id)
@@ -1735,10 +1874,11 @@ def _run_render_job(
             work_dir,
             render_root,
         )
-        transcript_segments = _render_transcript_segments(analysis)
+        transcript_segments = None if pass_active else _render_transcript_segments(analysis)
+        render_progress_max = 65 if pass_active else 80
 
         def on_progress(done: int, total: int) -> None:
-            pct = 40 + (done / max(1, total)) * 40
+            pct = 40 + (done / max(1, total)) * (render_progress_max - 40)
             _set_render_job(job_id, stage="rendering", progress=round(pct, 1))
 
         shorts = crop_highlights_local(
@@ -1755,6 +1895,8 @@ def _run_render_job(
 
         results: List[Dict[str, Any]] = []
         files_for_proj: List[Dict[str, Any]] = []
+        used_names: set = set()
+        frame_w, frame_h = _fallback_frame_size(aspect_ratio)
         for idx, item in enumerate(shorts):
             if not isinstance(item, dict):
                 continue
@@ -1762,10 +1904,59 @@ def _run_render_job(
             clip = selected[idx] if idx < len(selected) else selected[0]
             if not clip_path or not os.path.isfile(clip_path):
                 continue
-            filename = os.path.basename(clip_path)
+            clip_title = str(item.get("title") or clip.get("title") or "Highlight")
+            result_title = clip_title
+            output_path = clip_path
+            if pass_active:
+                if branding_cfg["headline"]["enabled"]:
+                    override = (branding_cfg["headline"].get("clip_titles") or {}).get(str(clip.get("clip_id")))
+                    headline_title = str(override).strip() if override and str(override).strip() else clip_title
+                else:
+                    headline_title = clip_title
+                clip_start = float(item.get("start_time", clip.get("start") or 0.0))
+                clip_end = float(item.get("end_time", clip.get("end") or (clip_start + _clip_duration_s(clip))))
+                clip_dur = max(0.05, clip_end - clip_start)
+                _set_render_job(
+                    job_id,
+                    stage="branding",
+                    progress=round(70 + ((idx + 0.5) / max(1, len(shorts))) * 16, 1),
+                )
+                brand_out = os.path.join(render_root, f".brand_{uuid.uuid4().hex[:10]}.mp4")
+                temp_paths.append(brand_out)
+                branding_postprocess.apply_branding_postprocess(
+                    clip_path,
+                    brand_out,
+                    branding_cfg,
+                    title=headline_title,
+                    clip_start=clip_start,
+                    clip_end=clip_end,
+                    clip_duration=clip_dur,
+                    transcript_segments=analysis.get("transcript") or [],
+                    mode="individual",
+                    frame_w=frame_w,
+                    frame_h=frame_h,
+                    logo_path=branding.get("logo_path"),
+                    sfx_path=branding.get("sfx_path"),
+                    font_resolver=branding.get("font_resolver"),
+                )
+                output_path = brand_out
+            if rename_active:
+                filename = _unique_render_filename(
+                    branding_postprocess.build_individual_filename(idx + 1, result_title, branding_cfg["filename"]),
+                    used_names,
+                )
+            else:
+                filename = os.path.basename(clip_path)
+                used_names.add(filename)
+            final_path = os.path.join(render_root, filename)
+            if not _is_inside(final_path, render_root):
+                raise RuntimeError("Invalid render output path.")
+            final_path = _move_render_output(output_path, final_path, render_root)
+            if pass_active and os.path.abspath(clip_path) != os.path.abspath(final_path):
+                temp_paths.append(clip_path)
             results.append({
                 "clip_id": clip.get("clip_id"),
-                "title": str(item.get("title") or clip.get("title") or "Highlight"),
+                "title": result_title,
                 "filename": filename,
                 "start_time": item.get("start_time", clip.get("start")),
                 "end_time": item.get("end_time", clip.get("end")),
@@ -1773,21 +1964,21 @@ def _run_render_job(
                 "url": f"/output/_analyses/{analysis_id}/renders/{job_id}/{filename}",
             })
             files_for_proj.append({
-                "file_path": clip_path,
-                "title": str(item.get("title") or clip.get("title") or "Highlight"),
+                "file_path": final_path,
+                "title": result_title,
                 "type": "video",
                 "score": item.get("score", clip.get("score")),
                 "caption": str(clip.get("reason") or clip.get("title") or "Highlight"),
                 "start_time": item.get("start_time", clip.get("start")),
                 "end_time": item.get("end_time", clip.get("end")),
                 "aspect_ratio": aspect_ratio,
-                "burned_captions": False,
+                "burned_captions": subtitle_enabled,
                 "hook_5s": False,
             })
         if not results:
             raise RuntimeError("All selected clips failed to render.")
 
-        _set_render_job(job_id, stage="saving", progress=85)
+        _set_render_job(job_id, stage="saving", progress=88)
         saved_proj = None
         if files_for_proj:
             saved_proj = _save_render_files_to_vault(
@@ -1798,6 +1989,7 @@ def _run_render_job(
                 is_local=is_local,
                 aspect_ratio=aspect_ratio,
                 files_for_proj=files_for_proj,
+                burned_captions=subtitle_enabled,
             )
             if saved_proj:
                 vault_urls = {
@@ -1817,6 +2009,7 @@ def _run_render_job(
             results=results,
             workspace_id=saved_proj.get("project_id") if isinstance(saved_proj, dict) else None,
             error=None,
+            branding_applied=bool(pass_active or rename_active),
         )
     except Exception as exc:
         _set_render_job(
@@ -1826,6 +2019,12 @@ def _run_render_job(
             error=str(exc) or exc.__class__.__name__,
         )
     finally:
+        for path in temp_paths:
+            try:
+                if path and os.path.isfile(path):
+                    os.remove(path)
+            except OSError:
+                pass
         if os.path.isdir(work_dir):
             shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -1837,11 +2036,17 @@ def _run_merged_render_job(
     aspect_ratio: str,
     workspace_name: str,
     compilation_title: Optional[str] = None,
+    branding: Optional[Dict[str, Any]] = None,
 ) -> None:
     app_mod = _app_module()
     render_root = os.path.join(analysis_dir_path(analysis_id), "renders", job_id)
     work_dir = os.path.join(render_root, "_src")
+    branding_cfg = branding.get("config") if branding else None
+    pass_active = bool(branding and branding.get("pass_active"))
+    rename_active = bool(branding and branding.get("rename_active"))
+    subtitle_enabled = bool(pass_active and branding_cfg and branding_cfg["subtitle"]["enabled"])
     intermediate_paths: List[str] = []
+    temp_paths: List[str] = []
     try:
         _set_render_job(job_id, status="running", stage="preparing", progress=5)
         analysis = load_analysis(analysis_id)
@@ -1871,10 +2076,11 @@ def _run_merged_render_job(
             work_dir,
             render_root,
         )
-        transcript_segments = _render_transcript_segments(analysis)
+        transcript_segments = None if pass_active else _render_transcript_segments(analysis)
+        render_progress_max = 55 if pass_active else 70
 
         def on_progress(done: int, total: int) -> None:
-            pct = 35 + (done / max(1, total)) * 35
+            pct = 35 + (done / max(1, total)) * (render_progress_max - 35)
             _set_render_job(job_id, stage="rendering", progress=round(pct, 1))
 
         shorts = crop_highlights_local(
@@ -1905,21 +2111,63 @@ def _run_merged_render_job(
             intermediate_paths.append(clip_path)
 
         title = _sanitize_compilation_title(compilation_title, analysis.get("video_title") or "Video")
-        out_filename = _sanitize_compilation_filename(title)
-        existing_names = {os.path.basename(p).lower() for p in clip_paths}
-        if out_filename.lower() in existing_names:
-            out_filename = f"merged_{out_filename}"
+        if rename_active:
+            out_filename = branding_postprocess.build_merged_filename(title, branding_cfg["filename"])
+        else:
+            out_filename = _sanitize_compilation_filename(title)
+            existing_names = {os.path.basename(p).lower() for p in clip_paths}
+            if out_filename.lower() in existing_names:
+                out_filename = f"merged_{out_filename}"
         out_path = os.path.join(render_root, out_filename)
         if not _is_inside(out_path, render_root):
             raise RuntimeError("Invalid merged compilation path.")
 
-        _set_render_job(job_id, stage="merging", progress=75)
-        _concat_rendered_clips(clip_paths, out_path)
-        _set_render_job(job_id, stage="merging", progress=88)
-
-        durations = [_clip_duration_s(clip) for clip in selected]
+        durations = [
+            (_probe_stream_duration_s(p) or _clip_duration_s(clip))
+            for p, clip in zip(clip_paths, selected)
+        ] if pass_active else [_clip_duration_s(clip) for clip in selected]
         starts = [float(clip.get("start") or 0.0) for clip in selected]
         ends = [float(clip.get("end") or 0.0) for clip in selected]
+
+        if pass_active:
+            _set_render_job(job_id, stage="merging", progress=65)
+            clean_path = os.path.join(render_root, f".merge_{uuid.uuid4().hex[:10]}.mp4")
+            temp_paths.append(clean_path)
+            _concat_rendered_clips(clip_paths, clean_path)
+            _set_render_job(job_id, stage="branding", progress=82)
+            brand_out = os.path.join(render_root, f".brand_{uuid.uuid4().hex[:10]}.mp4")
+            temp_paths.append(brand_out)
+            spans = [
+                {
+                    "start": float(clip.get("start") or 0.0),
+                    "end": float(clip.get("end") or 0.0),
+                    "duration": durations[i],
+                }
+                for i, clip in enumerate(selected)
+            ]
+            frame_w, frame_h = _fallback_frame_size(aspect_ratio)
+            branding_postprocess.apply_branding_postprocess(
+                clean_path,
+                brand_out,
+                branding_cfg,
+                title=title,
+                subtitle_spans=spans,
+                transcript_segments=analysis.get("transcript") or [],
+                mode="merged",
+                clip_duration=sum(durations),
+                frame_w=frame_w,
+                frame_h=frame_h,
+                logo_path=branding.get("logo_path"),
+                sfx_path=branding.get("sfx_path"),
+                font_resolver=branding.get("font_resolver"),
+            )
+            _move_render_output(brand_out, out_path, render_root)
+            _set_render_job(job_id, stage="branding", progress=92)
+        else:
+            _set_render_job(job_id, stage="merging", progress=75)
+            _concat_rendered_clips(clip_paths, out_path)
+            _set_render_job(job_id, stage="merging", progress=88)
+
         result = {
             "clip_id": "merged",
             "title": title,
@@ -1939,11 +2187,11 @@ def _run_merged_render_job(
             "start_time": result["start_time"],
             "end_time": result["end_time"],
             "aspect_ratio": aspect_ratio,
-            "burned_captions": False,
+            "burned_captions": subtitle_enabled,
             "hook_5s": False,
         }]
 
-        _set_render_job(job_id, stage="saving", progress=90)
+        _set_render_job(job_id, stage="saving", progress=94)
         saved_proj = _save_render_files_to_vault(
             app_mod=app_mod,
             job_id=job_id,
@@ -1952,6 +2200,7 @@ def _run_merged_render_job(
             is_local=is_local,
             aspect_ratio=aspect_ratio,
             files_for_proj=files_for_proj,
+            burned_captions=subtitle_enabled,
         )
         if saved_proj:
             vault_urls = {
@@ -1970,6 +2219,7 @@ def _run_merged_render_job(
             results=[result],
             workspace_id=saved_proj.get("project_id") if isinstance(saved_proj, dict) else None,
             error=None,
+            branding_applied=bool(pass_active or rename_active),
         )
     except Exception as exc:
         _set_render_job(
@@ -1980,6 +2230,12 @@ def _run_merged_render_job(
         )
     finally:
         for path in intermediate_paths:
+            try:
+                if path and os.path.isfile(path):
+                    os.remove(path)
+            except OSError:
+                pass
+        for path in temp_paths:
             try:
                 if path and os.path.isfile(path):
                     os.remove(path)
