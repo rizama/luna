@@ -1,0 +1,4 @@
+# Optional: on-screen mediashare/donation alert detection for stream clips.
+# Without it Luna still uses chat replay, spoken donation cues and stream audio.
+rapidocr>=3.4
+onnxruntime>=1.20

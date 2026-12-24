@@ -13,12 +13,16 @@ RUN apt-get update \
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 WORKDIR /app
-COPY requirements.txt requirements-whisper.txt ./
+COPY requirements.txt requirements-whisper.txt requirements-mcp.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Local Whisper is optional and heavy: build with --build-arg WITH_WHISPER=1 to enable it.
 ARG WITH_WHISPER=0
 RUN if [ "$WITH_WHISPER" = "1" ]; then pip install --no-cache-dir -r requirements-whisper.txt; fi
+
+# The MCP server for AI agents (MCP.md) is optional: build with --build-arg WITH_MCP=1 to include it.
+ARG WITH_MCP=0
+RUN if [ "$WITH_MCP" = "1" ]; then pip install --no-cache-dir -r requirements-mcp.txt; fi
 COPY . .
 
 RUN useradd --uid 1000 --create-home luna \

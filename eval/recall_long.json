@@ -2,6 +2,7 @@
   {
     "id": "game-windah-long",
     "video": "https://www.youtube.com/live/vugl41K44_g",
+    "stream": true,
     "num_clips": 10,
     "moments": [
       {"start": 191.0, "end": 226.0, "note": "1 bocil caper"},

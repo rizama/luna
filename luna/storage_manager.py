@@ -31,6 +31,7 @@ CATEGORY_MAP = {
     "instagram_video": "03-Instagram-Reels",
     "tiktok_video": "04-TikTok-Clean",
     "youtube_audio": "05-Audio-MP3",
+    "kick_video": "06-Kick",
 }
 
 ACTION_CATEGORY_MAP = {
@@ -52,6 +53,8 @@ ACTION_CATEGORY_MAP = {
     "type_yt_mp3": "05-Audio-MP3",
     "type_ig_mp3": "05-Audio-MP3",
     "type_tt_mp3": "05-Audio-MP3",
+    "type_kick_mp3": "05-Audio-MP3",
+    "type_kick_video": "06-Kick",
     "mp3": "05-Audio-MP3",
     "audio_mp3": "05-Audio-MP3",
     "youtube_audio": "05-Audio-MP3",

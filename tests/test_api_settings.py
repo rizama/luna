@@ -287,6 +287,135 @@ class TestApiSettings(unittest.TestCase):
             finally:
                 app_module.jobs.pop(job_id, None)
 
+    def test_download_zip_cleans_temp_file_on_write_error(self):
+        import tempfile
+        import zipfile
+        from fastapi.testclient import TestClient
+        import luna.app as app_module
+
+        job_id = "zip_write_error_job"
+        out_root = os.path.join(os.path.dirname(self.env_path), "output")
+        job_dir = os.path.join(out_root, job_id)
+        os.makedirs(job_dir, exist_ok=True)
+        with open(os.path.join(job_dir, "clip_01.mp4"), "wb") as f:
+            f.write(b"fake-mp4-bytes")
+
+        orig_mkstemp = tempfile.mkstemp
+        with tempfile.TemporaryDirectory() as isolated_tmp:
+            app_module.jobs[job_id] = {
+                "id": job_id,
+                "status": "completed",
+                "results": [{"filename": "clip_01.mp4"}],
+            }
+            try:
+                with (
+                    patch.object(app_module, "OUTPUT_DIR", out_root),
+                    patch.object(
+                        tempfile,
+                        "mkstemp",
+                        side_effect=lambda **kw: orig_mkstemp(dir=isolated_tmp, **kw),
+                    ),
+                    patch.object(
+                        zipfile.ZipFile,
+                        "write",
+                        side_effect=OSError("No space left on device"),
+                    ),
+                ):
+                    error_client = TestClient(app_module.app, raise_server_exceptions=False)
+                    res = error_client.get(f"/api/download-zip/{job_id}")
+                self.assertEqual(res.status_code, 500)
+                self.assertEqual(os.listdir(isolated_tmp), [])
+            finally:
+                app_module.jobs.pop(job_id, None)
+
+    def test_download_zip_returns_404_when_no_files_exist(self):
+        import tempfile
+        import luna.app as app_module
+
+        job_id = "zip_missing_files_job"
+        out_root = os.path.join(os.path.dirname(self.env_path), "output")
+        orig_mkstemp = tempfile.mkstemp
+
+        with tempfile.TemporaryDirectory() as isolated_tmp:
+            try:
+                for results in ([{"filename": "missing.mp4"}], []):
+                    app_module.jobs[job_id] = {
+                        "id": job_id,
+                        "status": "completed",
+                        "results": results,
+                    }
+                    with (
+                        patch.object(app_module, "OUTPUT_DIR", out_root),
+                        patch.object(
+                            tempfile,
+                            "mkstemp",
+                            side_effect=lambda **kw: orig_mkstemp(dir=isolated_tmp, **kw),
+                        ),
+                    ):
+                        res = self.client.get(f"/api/download-zip/{job_id}")
+                    self.assertEqual(res.status_code, 404)
+                    self.assertEqual(os.listdir(isolated_tmp), [])
+            finally:
+                app_module.jobs.pop(job_id, None)
+
+    def test_download_zip_deduplicates_paths_and_disambiguates_arcnames(self):
+        import io
+        import tempfile
+        import warnings
+        import zipfile
+        import luna.app as app_module
+
+        job_id = "zip_dup_names_job"
+        out_root = os.path.join(os.path.dirname(self.env_path), "output")
+        with tempfile.TemporaryDirectory() as vault_root:
+            dir_a = os.path.join(vault_root, "a")
+            dir_b = os.path.join(vault_root, "b")
+            os.makedirs(dir_a, exist_ok=True)
+            os.makedirs(dir_b, exist_ok=True)
+            file_a = os.path.join(dir_a, "clip_01.mp4")
+            file_b = os.path.join(dir_b, "clip_01.mp4")
+            with open(file_a, "wb") as f:
+                f.write(b"first")
+            with open(file_b, "wb") as f:
+                f.write(b"second")
+
+            app_module.jobs[job_id] = {
+                "id": job_id,
+                "status": "completed",
+                "results": [
+                    {"filename": "clip_01.mp4", "vault_file_path": file_a},
+                    {"filename": "clip_01.mp4", "vault_file_path": file_b},
+                    {"filename": "clip_01.mp4", "vault_file_path": file_a},
+                ],
+            }
+            try:
+                with (
+                    patch.object(app_module, "OUTPUT_DIR", out_root),
+                    patch.object(app_module, "get_storage_root", return_value=vault_root),
+                    warnings.catch_warnings(record=True) as caught,
+                ):
+                    warnings.simplefilter("always")
+                    res = self.client.get(f"/api/download-zip/{job_id}")
+                self.assertEqual(res.status_code, 200)
+                self.assertFalse(
+                    any("Duplicate name" in str(w.message) for w in caught),
+                    f"Unexpected duplicate zip warnings: {[str(w.message) for w in caught]}",
+                )
+                with zipfile.ZipFile(io.BytesIO(res.content), "r") as zf:
+                    self.assertEqual(zf.namelist(), ["clip_01.mp4", "clip_01_2.mp4"])
+                    self.assertEqual(zf.read("clip_01.mp4"), b"first")
+                    self.assertEqual(zf.read("clip_01_2.mp4"), b"second")
+            finally:
+                app_module.jobs.pop(job_id, None)
+
+    def test_remove_temp_file_ignores_missing_path(self):
+        import tempfile
+        import luna.app as app_module
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing_path = os.path.join(tmp_dir, "does_not_exist.zip")
+            app_module._remove_temp_file(missing_path)
+
     def test_nav_layout_and_ui_theme_roundtrip_and_validation(self):
         os.environ.pop("LUNA_NAV_LAYOUT", None)
         os.environ.pop("LUNA_UI_THEME", None)

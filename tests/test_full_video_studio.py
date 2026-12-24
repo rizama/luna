@@ -36,7 +36,7 @@ class TestFullVideoStudio(unittest.TestCase):
             }),
             "full_video",
         )
-        # Audio-only and Video Trimmer stay excluded from v1.3.0 Studio
+        # Audio-only stays excluded from Studio
         self.assertIsNone(
             studio_service.get_studio_mode({
                 "project_id": "p4",
@@ -44,13 +44,27 @@ class TestFullVideoStudio(unittest.TestCase):
                 "files": [{"id": "f1", "type": "audio", "filename": "song.mp3"}],
             })
         )
+        # Video Trimmer workspaces open in Full Video Studio (#74)
+        for proj in (
+            {"project_id": "p5", "action": "type_yt_clip"},
+            {"project_id": "p6", "action": "manual_clip"},
+        ):
+            proj["files"] = [{"id": "f1", "type": "video", "filename": "trim.mp4"}]
+            self.assertEqual(studio_service.get_studio_mode(proj), "full_video")
         self.assertIsNone(
             studio_service.get_studio_mode({
-                "project_id": "p5",
+                "project_id": "p7",
                 "action": "type_yt_clip",
-                "files": [{"id": "f1", "type": "video", "filename": "trim.mp4"}],
+                "files": [{"id": "f1", "type": "audio", "filename": "trim.mp3"}],
             })
         )
+
+    def test_clip_seconds_reads_trimmer_timestamps(self):
+        self.assertEqual(studio_service._clip_seconds(12.5), 12.5)
+        self.assertEqual(studio_service._clip_seconds("00:01:05"), 65.0)
+        self.assertEqual(studio_service._clip_seconds("01:00:00.5"), 3600.5)
+        self.assertEqual(studio_service._clip_seconds(None), 0.0)
+        self.assertEqual(studio_service._clip_seconds("bad"), 0.0)
 
     def test_segments_curve_atempo_crop_and_color_helpers(self):
         # 5-point 2D speed curve interpolation (default + custom shifted X positions)

@@ -516,6 +516,8 @@ def _format_recall_markdown(report_data: Dict) -> str:
             f"coverage={vid['coverage_pct']}%, audio={vid['audio_signal']}, "
             f"windows_failed={vid['windows_failed']}, models={vid['models_used']})"
         )
+        if vid.get("stream_signals"):
+            lines.append(f"  - stream signals: {vid['stream_signals']}")
         for mult_k, mres in vid["by_mult"].items():
             lines.append(
                 f"  - {mult_k}xN (clips={mres['requested_clips']}): "
@@ -543,9 +545,12 @@ def recall(
     out_dir: Optional[str] = None,
     cache_root: str = os.path.join("eval", "cache"),
     llm_call_fn: Optional[Callable[[str], object]] = None,
+    use_signals: bool = True,
 ) -> Dict:
     """Measure end-to-end highlight recall against manually curated viral moments."""
+    from .clipper.chat_replay import fetch_youtube_live_chat
     from .clipper.highlights import get_highlights
+    from .clipper.signals import build_stream_signals
 
     with open(truth_path, encoding="utf-8") as f:
         truth_items = json.load(f)
@@ -591,6 +596,17 @@ def recall(
                 refetch=refetch,
             )
 
+            signals = None
+            if use_signals and entry.get("stream"):
+                chat = fetch_youtube_live_chat(
+                    str(entry["video"]), os.path.join(videos_cache_dir, _sanitize_cache_id(vid_id)), video_id=meta.get("id")
+                )
+                if not chat:
+                    raise RuntimeError(f"No chat replay for stream '{vid_id}', so its signals cannot be measured.")
+                signals = build_stream_signals(
+                    duration=float(meta.get("duration") or 0.0), segments=transcript["segments"], chat_messages=chat
+                )
+
             by_mult: Dict[str, Dict] = {}
             primary_trace: Dict = {}
             primary_mult = mults[0]
@@ -611,6 +627,7 @@ def recall(
                     video_channel=meta.get("channel") or None,
                     chapters=meta.get("chapters") or None,
                     trace=tr,
+                    signals=signals,
                 )
                 picked = res.get("highlights") or []
                 caught = sum(1 for mom in moments if _moment_matches_spans(mom, picked))
@@ -648,6 +665,7 @@ def recall(
                 "num_clips": base_n,
                 "duration": float(meta.get("duration") or primary_trace.get("duration") or 0.0),
                 "transcript_provider": primary_trace.get("transcript_provider") or meta.get("provider"),
+                "stream_signals": signals.summary() if signals is not None else None,
                 "audio_signal": primary_trace.get("audio_signal", "none"),
                 "coverage_pct": primary_trace.get("coverage_pct", 0.0),
                 "windows_total": primary_trace.get("windows_total", 0),
@@ -713,6 +731,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_recall.add_argument("--audio", choices=["none", "cache"], default="cache")
     p_recall.add_argument("--allow-transcribe", action="store_true")
     p_recall.add_argument("--refetch", action="store_true")
+    p_recall.add_argument("--no-signals", action="store_true", help="ignore chat replay on entries marked as streams")
     p_recall.add_argument("--out", default=None)
     args = parser.parse_args(argv)
 
@@ -732,6 +751,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             allow_transcribe=args.allow_transcribe,
             refetch=args.refetch,
             out_dir=args.out,
+            use_signals=not args.no_signals,
         )
         return 0
     summary = report(args.run_dir)

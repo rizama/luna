@@ -30,6 +30,24 @@ agent (Claude Code) --stdio--> luna/mcp_server.py --HTTP--> Luna (python -m luna
 
 The server imports nothing from Luna, so any Python 3.12 with `mcp` installed can run it.
 
+### Luna in Docker
+
+Build the image with the MCP package and start it as usual:
+
+```bash
+docker compose build --build-arg WITH_MCP=1
+docker compose up -d
+```
+
+Then let Claude Code run the server inside the container. It reaches Luna on the container's own localhost, so `LUNA_URL` needs no change:
+
+```bash
+claude mcp add luna -- \
+  docker compose -f /path/to/luna/compose.yaml exec -T luna python /app/luna/mcp_server.py
+```
+
+`save_to` paths are inside the container here. Finished clips are already on the host in the mounted `media-vault/` folder.
+
 ### Luna on another machine
 
 Luna has no login, so do not expose its port. Forward it over SSH and keep `LUNA_URL` on localhost:

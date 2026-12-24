@@ -69,15 +69,22 @@ from .clipper.config import (
     antigravity_timeout_s,
     clip_language,
     default_fast_partial,
+    PROXY_PASSWORD_MASK,
+    mask_proxy_url,
+    network_proxy,
+    normalize_proxy_url,
+    requests_proxies,
     elevenlabs_base_url,
     elevenlabs_stt_model,
     free_fast_mode,
     llm_provider,
+    local_whisper_device,
     nav_layout,
     normalize_clip_language,
     normalize_nav_layout,
     normalize_studio_background,
     normalize_ui_theme,
+    normalize_whisper_device,
     openai_base_url,
     openai_model,
     studio_background,
@@ -85,14 +92,17 @@ from .clipper.config import (
     transcribe_provider_label,
     ui_theme,
 )
+from .clipper.fast_http import caption_api_options
 from .clipper.downloader import (
     CLIPPER_FORMAT_SORT,
     YOUTUBE_FORMAT_SORT,
     YTDLP_DOWNLOAD_TUNING,
     ActiveLivestreamError,
     create_youtube_dl,
+    is_kick_url,
     prune_video_cache,
     reject_active_livestream_filter,
+    source_cache_id,
 )
 from .clipper.highlights import clean_caption
 from .cookies import (
@@ -267,6 +277,7 @@ from .analyze_routes import router as analyze_router  # noqa: E402
 
 app.include_router(analyze_router)
 
+_JOBS_LOCK = threading.RLock()
 jobs: Dict[str, Dict] = {}
 
 # Cancellation is kept outside the job dict: a threading.Event cannot be JSON-encoded
@@ -280,16 +291,35 @@ JOB_FILE = "job.json"
 INTERRUPTED_ERROR = "Interrupted by a server restart. Retry to continue from what was already downloaded."
 
 
+async def _snapshot_job(job_id: str) -> Optional[Dict[str, Any]]:
+    """Return a consistent deep copy of a job dict, retrying briefly if a worker mutates it mid-copy."""
+    for _ in range(3):
+        with _JOBS_LOCK:
+            job = jobs.get(job_id)
+            if job is None:
+                return None
+            try:
+                return copy.deepcopy(job)
+            except RuntimeError:
+                pass
+        await asyncio.sleep(0.01)
+    with _JOBS_LOCK:
+        job = jobs.get(job_id)
+        return dict(job) if job is not None else None
+
+
 def _save_job(job_id: str) -> None:
     """Write output/<job>/job.json. Write-then-rename, so a crash never leaves half a file."""
-    job = jobs.get(job_id)
-    if job is None:
-        return
+    with _JOBS_LOCK:
+        job = jobs.get(job_id)
+        if job is None:
+            return
+        req_copy = job_requests.get(job_id)
+        try:
+            data = json.dumps({"job": copy.deepcopy(job), "request": req_copy})
+        except RuntimeError:
+            return  # the worker changed the dict mid-copy; the next save picks it up
     folder = os.path.join(OUTPUT_DIR, job_id)
-    try:
-        data = json.dumps({"job": copy.deepcopy(job), "request": job_requests.get(job_id)})
-    except RuntimeError:
-        return  # the worker changed the dict mid-copy; the next save picks it up
     os.makedirs(folder, exist_ok=True)
     tmp = os.path.join(folder, JOB_FILE + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
@@ -452,7 +482,7 @@ def external_url_problem(url: str) -> Optional[str]:
     hostname_lower = hostname.lower().strip("[]")
     # yt-dlp would fetch any URL it is given, so only hand it the sites Luna supports.
     if detect_platform(url) == "unknown":
-        return "Only YouTube, TikTok and Instagram links are supported."
+        return "Only YouTube, Kick, TikTok and Instagram links are supported."
     try:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
@@ -460,6 +490,10 @@ def external_url_problem(url: str) -> Optional[str]:
     try:
         infos = socket.getaddrinfo(hostname_lower, port, proto=socket.IPPROTO_TCP)
     except socket.gaierror:
+        # A proxy resolves the name itself, and sites an ISP blocks often fail local DNS on
+        # purpose. The host already passed the supported-platform list above.
+        if network_proxy():
+            return None
         return "Could not reach that site. Check your internet connection and try again."
     if not infos:
         return "Could not reach that site. Check your internet connection and try again."
@@ -504,7 +538,7 @@ def friendly_error_message(
     text = raw.lower()
     if "this live event will begin" in text or "premieres in" in text:
         return (
-            "This YouTube livestream or premiere has not started yet. "
+            "This livestream or premiere has not started yet. "
             "Wait until it finishes, then try again."
         )
     if any(hint in text for hint in _NETWORK_ERROR_HINTS):
@@ -654,6 +688,7 @@ _PLATFORM_DOMAINS = {
     "tiktok.com": "tiktok",
     "instagram.com": "instagram",
     "instagr.am": "instagram",
+    "kick.com": "kick",
 }
 
 
@@ -704,11 +739,24 @@ def _enforce_youtube_short_policy(req: "ProcessRequest") -> "ProcessRequest":
 
 
 def _enforce_ai_clip_platform_policy(req: "ProcessRequest") -> None:
-    """Reject non-YouTube URLs when AI Clipper is requested."""
-    if req.action in ("type_yt_ai_clip", "ai_clip") and detect_platform(req.url) != "youtube":
+    """Reject URLs AI Clipper cannot clip, and keep Kick links in the modes that support them."""
+    platform = detect_platform(req.url)
+    if req.action not in ("type_yt_ai_clip", "ai_clip"):
+        if platform == "kick" and req.action not in ("type_kick_video", "type_kick_mp3", "mp3"):
+            raise HTTPException(status_code=400, detail="Kick links can be downloaded as video or MP3, or clipped in AI Clipper.")
+        return
+    if platform not in ("youtube", "kick"):
         raise HTTPException(
             status_code=400,
-            detail="AI Clipper only supports YouTube URLs. Use Downloader in Studio for Instagram or TikTok.",
+            detail="AI Clipper only supports YouTube URLs and Kick VODs. Use Downloader in Studio for Instagram or TikTok.",
+        )
+    if platform == "kick" and not source_cache_id(req.url.strip()):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "AI Clipper needs a finished Kick VOD link (kick.com/<channel>/videos/<id>). "
+                "Kick clips can be downloaded in Studio."
+            ),
         )
 
 
@@ -977,14 +1025,14 @@ def download_tiktok_video(url: str, output_dir: str, progress_hook: Optional[Cal
 
     # Fallback to tikwm with live progress
     try:
-        r = requests.get(f"https://www.tikwm.com/api/?url={url}&hd=1", timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+        r = requests.get(f"https://www.tikwm.com/api/?url={url}&hd=1", timeout=30, headers={"User-Agent": "Mozilla/5.0"}, proxies=requests_proxies())
         data = r.json()
         if data.get("code") == 0:
             video_url = data["data"].get("hdplay") or data["data"].get("play")
             title = data["data"].get("title", "tiktok")
             clean = sanitize_title(title)
             out_path = os.path.join(output_dir, f"{clean}.mp4")
-            with requests.get(video_url, stream=True, timeout=120) as vr:
+            with requests.get(video_url, stream=True, timeout=120, proxies=requests_proxies()) as vr:
                 total_len = int(vr.headers.get("content-length", 0))
                 downloaded = 0
                 t0 = time.time()
@@ -1064,7 +1112,7 @@ def _download_thumbnail_file(thumb_url: str, output_dir: str, stem: str) -> str:
     if not thumb_url or not thumb_url.startswith(("http://", "https://")):
         return ""
     try:
-        resp = requests.get(thumb_url, timeout=10, stream=True)
+        resp = requests.get(thumb_url, timeout=10, stream=True, proxies=requests_proxies())
         resp.raise_for_status()
         ctype = (resp.headers.get("content-type") or "").lower()
         if "webp" in ctype:
@@ -1103,8 +1151,12 @@ def download_mp3(
     postprocessor_hook: Optional[Callable] = None,
     meta_out: Optional[Dict[str, Any]] = None,
 ) -> str:
+    audio_fmt = "bestaudio[format_note*=original]/bestaudio/ba*/best"
+    if is_kick_url(url):
+        # Every Kick variant carries video, so take the smallest one instead of the full HD stream.
+        audio_fmt = "bestaudio/worst"
     base_opts = {
-        "format": "bestaudio[format_note*=original]/bestaudio/ba*/best",
+        "format": audio_fmt,
         "outtmpl": os.path.join(output_dir, "audio.%(ext)s"),
         "noplaylist": True,
         "match_filter": reject_active_livestream_filter,
@@ -1397,6 +1449,7 @@ class ProcessRequest(BaseModel):
         "type_yt_ai_clip", "type_yt_video", "type_yt_short", "type_yt_mp3",
         "type_ig_reels", "ig_reels", "type_ig_mp3", "type_tt_video", "tt_video",
         "type_tt_mp3", "type_yt_clip", "ai_clip", "mp3", "manual_clip",
+        "type_kick_video", "type_kick_mp3",
     ]
     num_clips: int = Field(5, ge=1, le=15)
     clip_duration_mode: Literal["auto", "custom"] = "auto"
@@ -1581,6 +1634,7 @@ def _resolve_safe_redirect(url: str, headers: Dict[str, str], max_hops: int = 5)
             timeout=4.0,
             allow_redirects=False,
             stream=True,
+            proxies=requests_proxies(),
         )
         try:
             status = getattr(r, "status_code", None)
@@ -1624,6 +1678,7 @@ def _fetch_tiktok_preview(url: str):
                 f"https://www.tiktok.com/oembed?url={requests.utils.quote(candidate, safe='')}",
                 headers=_TIKTOK_BROWSER_HEADERS,
                 timeout=3.5,
+                proxies=requests_proxies(),
             )
             if r.status_code == 200:
                 odata = r.json()
@@ -1637,7 +1692,7 @@ def _fetch_tiktok_preview(url: str):
 
     if not t and external_url_problem(clean_url) is None:
         try:
-            r = requests.get(clean_url, headers=_TIKTOK_BROWSER_HEADERS, timeout=4.0, allow_redirects=False)
+            r = requests.get(clean_url, headers=_TIKTOK_BROWSER_HEADERS, timeout=4.0, allow_redirects=False, proxies=requests_proxies())
             if r.status_code == 200:
                 page_html = r.text[:250_000]
                 t = _extract_meta_content(page_html, "og:title") or _extract_meta_content(page_html, "twitter:title")
@@ -1696,7 +1751,8 @@ async def api_info(req: InfoRequest):
                         "https://www.youtube.com/youtubei/v1/player",
                         json=payload,
                         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-                        timeout=3.0
+                        timeout=3.0,
+                        proxies=requests_proxies(),
                     )
                     if r.status_code == 200:
                         vd = r.json().get("videoDetails", {})
@@ -1714,7 +1770,8 @@ async def api_info(req: InfoRequest):
                     try:
                         r = requests.get(
                             f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={vid_id}&format=json",
-                            timeout=2.0
+                            timeout=2.0,
+                            proxies=requests_proxies(),
                         )
                         if r.status_code == 200:
                             odata = r.json()
@@ -1731,7 +1788,8 @@ async def api_info(req: InfoRequest):
                         r = requests.get(
                             f"https://www.youtube.com/watch?v={vid_id}",
                             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-                            timeout=2.5
+                            timeout=2.5,
+                            proxies=requests_proxies(),
                         )
                         if r.status_code == 200:
                             m_len = re.search(r'\"lengthSeconds\":\"(\d+)\"', r.text)
@@ -1777,7 +1835,7 @@ async def api_info(req: InfoRequest):
     # 2. Extract full info with yt-dlp asynchronously if duration is still missing
     def _extract_ydl():
         opts = get_ytdl_base_opts({"skip_download": True, "noplaylist": True})
-        opts["socket_timeout"] = 10 if platform in ("tiktok", "instagram") else 6
+        opts["socket_timeout"] = 10 if platform in ("tiktok", "instagram", "kick") else 6
         if platform == "tiktok":
             opts["http_headers"] = _TIKTOK_BROWSER_HEADERS
 
@@ -1789,10 +1847,10 @@ async def api_info(req: InfoRequest):
 
     try:
         ydl_task = asyncio.to_thread(_extract_ydl)
-        timeout_sec = 12.0 if platform in ("tiktok", "instagram") else 8.0
+        timeout_sec = {"tiktok": 12.0, "instagram": 12.0, "kick": 20.0}.get(platform, 8.0)
         info = await asyncio.wait_for(ydl_task, timeout=timeout_sec)
         dur = info.get("duration") or fast_duration or 0
-        default_channel = "TikTok" if platform == "tiktok" else ("Instagram" if platform == "instagram" else "YouTube")
+        default_channel = {"tiktok": "TikTok", "instagram": "Instagram", "kick": "Kick"}.get(platform, "YouTube")
         return {
             "title": info.get("title") or fast_title or "Video",
             "duration": dur,
@@ -1802,7 +1860,7 @@ async def api_info(req: InfoRequest):
         }
     except Exception as e:
         if fast_title:
-            default_channel = "TikTok" if platform == "tiktok" else ("Instagram" if platform == "instagram" else "YouTube")
+            default_channel = {"tiktok": "TikTok", "instagram": "Instagram", "kick": "Kick"}.get(platform, "YouTube")
             return {
                 "title": fast_title,
                 "duration": fast_duration,
@@ -1882,7 +1940,7 @@ async def api_check_transcript(url: str = Query(...)):
         def _check_api():
             try:
                 from youtube_transcript_api import YouTubeTranscriptApi
-                api = YouTubeTranscriptApi()
+                api = YouTubeTranscriptApi(**caption_api_options())
                 t_list = api.list(vid)
                 has_any = len(list(t_list)) > 0
                 return (
@@ -1988,6 +2046,7 @@ WORKSPACE_BUCKET_LABELS = {
     "audio_mp3": "Audio MP3",
     "ig_reels": "Instagram Reels",
     "tt_video": "TikTok Video",
+    "kick_video": "Kick Video",
 }
 
 
@@ -2005,6 +2064,8 @@ def get_action_workspace_bucket(action: Optional[str], platform: Optional[str] =
         return "ig_reels"
     if "tt_video" in act or act == "tiktok_video" or "tiktok" in plat:
         return "tt_video"
+    if "kick" in act or "kick" in plat:
+        return "kick_video"
     return "yt_video"
 
 
@@ -2031,6 +2092,8 @@ def get_project_workspace_bucket(proj: Optional[Dict[str, Any]]) -> str:
         return "ig_reels"
     if "tt_video" in act or "tiktok" in plat or "tiktok" in cat:
         return "tt_video"
+    if "kick" in act or "kick" in plat or "kick" in cat:
+        return "kick_video"
     return "yt_video"
 
 
@@ -2426,12 +2489,13 @@ def _worker_process(job_id: str, req: ProcessRequest):
 
     # A full video that changes aspect ratio definitely needs FFmpeg re-encoding;
     # park the download counter at 70 so the bar does not sit at 100 while ffmpeg works.
-    needs_conversion = action == "type_yt_video" and req.aspect_ratio != "original"
-    is_audio_mp3 = action in ("type_yt_mp3", "type_ig_mp3", "type_tt_mp3", "mp3")
+    needs_conversion = action in ("type_yt_video", "type_kick_video") and req.aspect_ratio != "original"
+    is_audio_mp3 = action in ("type_yt_mp3", "type_ig_mp3", "type_tt_mp3", "type_kick_mp3", "mp3")
     is_video_dl = action in (
         "type_yt_video", "type_yt_short",
         "type_ig_reels", "ig_reels",
         "type_tt_video", "tt_video",
+        "type_kick_video",
     )
     finished_pct = (
         70.0 if needs_conversion
@@ -2535,6 +2599,11 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = "Extracting and transcribing audio..."
+                elif stage == "reading_stream_signals":
+                    _set_progress(65.0)
+                    jobs[job_id]["download_speed"] = ""
+                    jobs[job_id]["download_eta"] = ""
+                    jobs[job_id]["stage_detail"] = "Reading the chat replay and donation alerts..."
                 elif stage in ("ranking_highlights", "detecting_highlights"):
                     _set_progress(65.0)
                     jobs[job_id]["step_progress"] = 0.0
@@ -2761,7 +2830,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 jobs[job_id]["stage"] = "done"
                 jobs[job_id]["progress"] = 100.0
 
-        elif action in ("type_yt_video", "type_yt_short"):
+        elif action in ("type_yt_video", "type_yt_short", "type_kick_video"):
             if jobs.get(job_id, {}).get("cancelled"):
                 return
             if local_video_path:
@@ -2772,7 +2841,9 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 shutil.copy2(local_video_path, file_path)
             else:
                 jobs[job_id]["stage"] = "downloading"
-                jobs[job_id]["logs"].append(f"Downloading YouTube video ({req.quality}p)...")
+                jobs[job_id]["logs"].append(
+                    f"Downloading {'Kick' if platform == 'kick' else 'YouTube'} video ({req.quality}p)..."
+                )
 
                 file_path = download_youtube_video(
                     url,
@@ -2822,7 +2893,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 saved_proj = _save_project_to_vault(
                     workspace_name=ws_name,
                     action=action,
-                    platform="local" if local_video_path else "youtube",
+                    platform="local" if local_video_path else ("kick" if platform == "kick" else "youtube"),
                     source_title=filename,
                     source_url=None if local_video_path else url,
                     files_to_save=[{
@@ -2944,7 +3015,7 @@ def _worker_process(job_id: str, req: ProcessRequest):
                 jobs[job_id]["stage"] = "done"
                 jobs[job_id]["progress"] = 100.0
 
-        elif action in ("type_yt_mp3", "type_ig_mp3", "type_tt_mp3", "mp3"):
+        elif action in ("type_yt_mp3", "type_ig_mp3", "type_tt_mp3", "type_kick_mp3", "mp3"):
             if jobs.get(job_id, {}).get("cancelled"):
                 return
             jobs[job_id]["stage"] = "downloading"
@@ -3451,12 +3522,14 @@ def _retryable(job_id: str) -> bool:
 @app.post("/api/retry/{job_id}")
 async def api_retry(job_id: str, background_tasks: BackgroundTasks):
     """Run a failed job again in its own folder, so finished or partial downloads are reused."""
-    if job_id not in jobs:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if not _retryable(job_id):
-        raise HTTPException(status_code=409, detail="Only a failed job can be retried")
+    with _JOBS_LOCK:
+        if job_id not in jobs:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if not _retryable(job_id):
+            raise HTTPException(status_code=409, detail="Only a failed job can be retried")
+        saved_req = dict(job_requests[job_id])
     try:
-        req = ProcessRequest(**job_requests[job_id])
+        req = ProcessRequest(**saved_req)
     except Exception:
         raise HTTPException(status_code=409, detail="This job's saved settings are no longer valid")
     problem = external_url_problem(req.url)
@@ -3507,27 +3580,33 @@ async def api_retry(job_id: str, background_tasks: BackgroundTasks):
                 headers={"X-Luna-Error-Code": "DURATION_TOO_SHORT_FOR_CUSTOM_CLIPS"},
             )
 
-    jobs[job_id].update(
-        quality=req.quality,
-        status="queued", stage="queued", stage_detail="", progress=0.0,
-        step_progress=0.0, updated_at=time.time(),
-        cancelled=False, results=[], error=None, error_detail=None,
-    )
-    jobs[job_id]["logs"].append("Retrying...")
-    job_cancel_events[job_id] = threading.Event()
-    job_finished.discard(job_id)
+    with _JOBS_LOCK:
+        if job_id not in jobs:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if not _retryable(job_id):
+            raise HTTPException(status_code=409, detail="Only a failed job can be retried")
+        jobs[job_id].update(
+            quality=req.quality,
+            status="queued", stage="queued", stage_detail="", progress=0.0,
+            step_progress=0.0, updated_at=time.time(),
+            cancelled=False, results=[], error=None, error_detail=None,
+        )
+        jobs[job_id]["logs"].append("Retrying...")
+        job_cancel_events[job_id] = threading.Event()
+        job_finished.discard(job_id)
     background_tasks.add_task(_worker_process, job_id, req)
     return {"job_id": job_id, "status": "queued"}
 
 
 @app.get("/api/status/{job_id}")
 async def api_status(job_id: str):
-    job = jobs.get(job_id)
-    if job is None:
+    snapshot = await _snapshot_job(job_id)
+    if snapshot is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    # The worker thread mutates this dict continuously; copy before serializing.
-    idle_sec = round(max(0.0, time.time() - float(job.get("updated_at") or time.time())), 1)
-    return {**copy.deepcopy(job), "idle_sec": idle_sec, "retryable": _retryable(job_id)}
+    with _JOBS_LOCK:
+        retryable = _retryable(job_id)
+    idle_sec = round(max(0.0, time.time() - float(snapshot.get("updated_at") or time.time())), 1)
+    return {**snapshot, "idle_sec": idle_sec, "retryable": retryable}
 
 
 def _resolve_job_result_file(job_id: str, filename: str) -> Optional[str]:
@@ -3606,47 +3685,94 @@ async def api_vault_download_file(item_id: str):
     )
 
 
+def _remove_temp_file(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _unique_zip_arcname(filename: str, seen_names: set[str]) -> str:
+    stem, ext = os.path.splitext(filename)
+    candidate = filename
+    counter = 2
+    while candidate.lower() in seen_names:
+        candidate = f"{stem}_{counter}{ext}"
+        counter += 1
+    seen_names.add(candidate.lower())
+    return candidate
+
+
 @app.get("/api/download-zip/{job_id}")
 async def api_download_zip(job_id: str, background_tasks: BackgroundTasks):
     if job_id not in jobs or jobs[job_id].get("status") != "completed":
         raise HTTPException(status_code=400, detail="Job is not complete or was not found")
 
     _safe_output_job_dir(job_id)
+    vault_root = get_storage_root()
+    entries: List[Tuple[str, str]] = []
+    seen_paths: set[str] = set()
+    seen_arcnames: set[str] = set()
+
+    for item in jobs[job_id].get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        fname = item.get("filename")
+        if not isinstance(fname, str) or not fname.strip():
+            continue
+        vpath = item.get("vault_file_path")
+        if isinstance(vpath, str) and vpath and os.path.isfile(vpath) and _path_is_inside(vpath, [vault_root]):
+            file_full: Optional[str] = vpath
+        else:
+            file_full = _resolve_job_result_file(job_id, fname)
+        if not file_full or not os.path.isfile(file_full):
+            continue
+        norm_path = os.path.normcase(os.path.abspath(file_full))
+        if norm_path in seen_paths:
+            continue
+        base_name = os.path.basename(fname)
+        if base_name in ("", ".", ".."):
+            continue
+        seen_paths.add(norm_path)
+        entries.append((file_full, _unique_zip_arcname(base_name, seen_arcnames)))
+
+    if not entries:
+        raise HTTPException(status_code=404, detail="No downloadable files found for this job")
+
     zip_filename = f"media_{job_id}.zip"
     fd, zip_path = tempfile.mkstemp(prefix=f"luna_{job_id}_", suffix=".zip")
-    os.close(fd)
-
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-        for item in jobs[job_id].get("results", []):
-            fname = item.get("filename")
-            if not fname:
-                continue
-            file_full = _resolve_job_result_file(job_id, fname)
-            if file_full and os.path.isfile(file_full):
-                zipf.write(file_full, arcname=fname)
+    try:
+        os.close(fd)
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
+            for file_full, arcname in entries:
+                zipf.write(file_full, arcname=arcname)
+    except BaseException:
+        _remove_temp_file(zip_path)
+        raise
 
     # Temporary file, removed after the response is sent instead of piling up in output/.
-    background_tasks.add_task(os.remove, zip_path)
+    background_tasks.add_task(_remove_temp_file, zip_path)
     return FileResponse(zip_path, filename=zip_filename, media_type="application/zip")
 
 
 @app.post("/api/cancel/{job_id}")
 async def api_cancel(job_id: str):
-    job = jobs.get(job_id)
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+    with _JOBS_LOCK:
+        job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
 
-    if job.get("status") in ("completed", "failed", "cancelled"):
-        # Cancelling a finished job used to delete its output folder, so every
-        # download link for that job started returning 404.
-        return {"status": job.get("status"), "job_id": job_id, "detail": "Job already finished"}
+        if job.get("status") in ("completed", "failed", "cancelled"):
+            # Cancelling a finished job used to delete its output folder, so every
+            # download link for that job started returning 404.
+            return {"status": job.get("status"), "job_id": job_id, "detail": "Job already finished"}
 
-    event = job_cancel_events.setdefault(job_id, threading.Event())
-    event.set()
-    job["cancelled"] = True
-    job["status"] = "cancelled"
-    job["stage"] = "cancelled"
-    job["logs"].append("Cancellation requested; stopping the worker...")
+        event = job_cancel_events.setdefault(job_id, threading.Event())
+        event.set()
+        job["cancelled"] = True
+        job["status"] = "cancelled"
+        job["stage"] = "cancelled"
+        job["logs"].append("Cancellation requested; stopping the worker...")
 
     # The worker owns the folder cleanup (it may still be writing while ffmpeg/yt-dlp
     # are alive; deleting underneath them produced WinError 32 and orphaned partials).
@@ -3927,6 +4053,7 @@ class SettingsUpdateRequest(BaseModel):
     fast_partial_default: Optional[bool] = None
     llm_provider: Optional[str] = None
     transcribe_provider: Optional[str] = None
+    whisper_device: Optional[str] = None
     clip_language: Optional[str] = None
     studio_background: Optional[str] = None
     nav_layout: Optional[str] = None
@@ -3943,6 +4070,7 @@ class SettingsUpdateRequest(BaseModel):
     elevenlabs_api_key: Optional[str] = None
     storage_dir: Optional[str] = None
     migrate_files: Optional[bool] = False
+    network_proxy: Optional[str] = None
 
     @field_validator("openai_api_key", "gemini_api_key", "groq_api_key", "elevenlabs_api_key")
     @classmethod
@@ -4004,6 +4132,7 @@ async def api_get_settings():
         "fast_partial_default": default_fast_partial(),
         "llm_provider": os.getenv("LLM_PROVIDER", "").strip().lower(),
         "transcribe_provider": transcribe_provider(),
+        "whisper_device": local_whisper_device(),
         "clip_language": clip_language(),
         "studio_background": studio_background(),
         "nav_layout": nav_layout(),
@@ -4029,6 +4158,7 @@ async def api_get_settings():
         "has_elevenlabs_api_key": bool(elevenlabs_key.strip()),
         "elevenlabs_model": elevenlabs_stt_model(),
         "storage_dir": curr_storage,
+        "network_proxy": mask_proxy_url(network_proxy()),
         "status": {
             "ffmpeg": has_ffmpeg,
             "ytdlp": ytdlp_ver,
@@ -4069,6 +4199,11 @@ async def api_save_settings(req: SettingsUpdateRequest):
         next_fp = updates.get("FAST_PARTIAL_DEFAULT", "1" if default_fast_partial() else "0")
         if next_llm != "local" or next_tx != "youtube" or next_fp != "1":
             updates["FREE_FAST_MODE"] = "0"
+    if req.whisper_device is not None:
+        device = normalize_whisper_device(req.whisper_device)
+        if not device:
+            raise HTTPException(status_code=400, detail="Unknown Local Whisper device; use auto, cpu or cuda")
+        updates["LOCAL_WHISPER_DEVICE"] = device
     if req.clip_language is not None:
         normalized_lang = normalize_clip_language(req.clip_language)
         if not normalized_lang:
@@ -4118,6 +4253,18 @@ async def api_save_settings(req: SettingsUpdateRequest):
     ):
         if value and value.strip() != _mask_key(os.getenv(env_key, "")):
             updates[env_key] = value.strip()
+
+    if req.network_proxy is not None and req.network_proxy.strip() != mask_proxy_url(network_proxy()):
+        proxy = normalize_proxy_url(req.network_proxy)
+        if proxy is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Proxy must look like http://host:port or socks5h://user:pass@host:port",
+            )
+        if f":{PROXY_PASSWORD_MASK}@" in proxy:
+            # The masked URL was edited; saving it would replace the password with asterisks.
+            raise HTTPException(status_code=400, detail="Type the proxy password again to change the proxy")
+        updates["LUNA_PROXY"] = proxy
 
     migrated_info = None
     if req.storage_dir is not None and req.storage_dir.strip():

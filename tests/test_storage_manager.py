@@ -31,6 +31,7 @@ class TestStorageManager(unittest.TestCase):
             "instagram_video": "03-Instagram-Reels",
             "tiktok_video": "04-TikTok-Clean",
             "youtube_audio": "05-Audio-MP3",
+            "kick_video": "06-Kick",
         }
         self.assertEqual(storage_manager.CATEGORY_MAP, expected_category_map)
 

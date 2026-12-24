@@ -7,7 +7,7 @@ Luna includes two evaluation workflows under `python -m luna.eval_clips`: an aut
 Measure how well Local mode (`zero_api=True`) and Gemini mode find curated ground-truth moments without downloading full videos or rendering MP4s:
 
 - **`eval/recall.json`:** 4 curated benchmark videos (41 moments across education, comedy podcast, and gaming).
-- **`eval/recall_long.json`:** Multi-hour gaming VOD benchmark (14 sampled moments).
+- **`eval/recall_long.json`:** Multi-hour gaming VOD benchmark (14 sampled moments). It is marked `"stream": true`, so its chat replay is downloaded once (a few minutes) and scored too. Add `--no-signals` to measure without it.
 - **`eval/baselines/`:** Recorded baseline and comparison reports (`v3.1.2.md`, `v3.1.2.json`, `fix_recall_final.md`).
 
 Run recall locally or against Gemini:

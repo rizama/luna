@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from ..cookies import run_ydl_with_cookie_fallback, youtube_cookie_file
-from .config import ROOT_DIR, local_output_dir
+from .config import ROOT_DIR, is_socks_proxy, local_output_dir
 from .fast_http import create_youtube_dl
 
 SHARED_VIDEO_CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB
@@ -223,6 +223,26 @@ def _extract_youtube_video_id(source: str) -> Optional[str]:
     return None
 
 
+_KICK_VOD_ID_RE = re.compile(r"/videos/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})", re.IGNORECASE)
+
+
+def is_kick_url(source: str) -> bool:
+    host = (urlparse(str(source or "").strip()).hostname or "").lower()
+    return host == "kick.com" or host.endswith(".kick.com")
+
+
+def source_cache_id(source: str) -> Optional[str]:
+    """Id that names a source's cached files: the YouTube id, or a Kick VOD's UUID.
+
+    yt-dlp names downloads ``source_%(id)s``; reading the id from the URL lets a repeat
+    job find them without asking the network first.
+    """
+    if is_kick_url(source):
+        match = _KICK_VOD_ID_RE.search(urlparse(source).path or "")
+        return match.group(1).lower() if match else None
+    return _extract_youtube_video_id(source)
+
+
 def _resolve_local_path(source: str) -> Optional[str]:
     """Return a local filesystem path if the input already points at one."""
     parsed = urlparse(source)
@@ -384,6 +404,11 @@ def _populate_download_info(info: Dict) -> Dict:
         "chapters": _extract_chapters(info),
         "categories": [str(c).strip() for c in (info.get("categories") or [])[:5] if str(c).strip()],
         "subtitle_tracks": _extract_subtitle_tracks(info),
+        # Stream signals need to know whether this was a livestream and, for Kick, which
+        # channel and start time to ask the chat history for.
+        "live_status": str(info.get("live_status") or ("was_live" if info.get("was_live") else "")),
+        "channel_id": str(info.get("channel_id") or ""),
+        "timestamp": info.get("timestamp") or info.get("release_timestamp") or 0,
     }
     with _LAST_DOWNLOAD_INFO_LOCK:
         _LAST_DOWNLOAD_INFO = populated
@@ -481,7 +506,7 @@ def _apply_clip_cookie_opt(ydl_opts: Dict) -> None:
 
 
 class ActiveLivestreamError(RuntimeError):
-    """Raised when a YouTube URL points to an active or upcoming livestream."""
+    """Raised when a URL points to an active or upcoming livestream."""
 
 
 def is_active_livestream_info(info: Optional[Dict]) -> bool:
@@ -501,11 +526,11 @@ def raise_if_active_livestream(info: Optional[Dict]) -> None:
     live_status = str((info or {}).get("live_status") or "").strip().lower()
     if live_status == "is_upcoming":
         raise ActiveLivestreamError(
-            "This YouTube livestream or premiere has not started yet. "
+            "This livestream or premiere has not started yet. "
             "Wait until it finishes, then try again."
         )
     raise ActiveLivestreamError(
-        "This YouTube livestream is still in progress. "
+        "This livestream is still in progress. "
         "Wait until the stream finishes before downloading or clipping."
     )
 
@@ -545,7 +570,7 @@ def download_youtube_local(
     download_dir = shared_video_cache_dir() if use_shared_cache else raw_out_dir
     os.makedirs(download_dir, exist_ok=True)
 
-    video_id = _extract_youtube_video_id(video_url)
+    video_id = source_cache_id(video_url)
     if video_id:
         cached = _existing_download(download_dir, video_id, fmt)
         if not cached and download_dir != raw_out_dir and os.path.isdir(raw_out_dir):
@@ -670,22 +695,29 @@ def download_audio_only(
         out_dir = "output"
     os.makedirs(out_dir, exist_ok=True)
 
-    video_id = _extract_youtube_video_id(video_url)
+    video_id = source_cache_id(video_url)
     if video_id:
         for ext in (".m4a", ".webm", ".opus", ".ogg", ".mp3", ".mp4"):
             cand = os.path.join(out_dir, f"source_{video_id}_audio{ext}")
             if os.path.exists(cand) and os.path.getsize(cand) > 0:
+                try:
+                    os.utime(cand, None)  # the shared cache evicts the oldest files first
+                except OSError:
+                    pass
+                _touch_cached_transcript_sidecars(out_dir, cand)
                 print(f"[download/audio] reusing cached audio: {cand}", flush=True)
                 return cand
         cached_vid = _existing_download(out_dir, video_id, "360")
         if cached_vid:
             return cached_vid
 
-    audio_fmt = (
-        "bestaudio[abr<=70]/worstaudio/bestaudio"
-        if low_bitrate
-        else "bestaudio[format_note*=original]/bestaudio/best"
-    )
+    if is_kick_url(video_url):
+        # Every Kick variant carries video, so the smallest one is the cheapest way to get the audio.
+        audio_fmt = "bestaudio/worst"
+    elif low_bitrate:
+        audio_fmt = "bestaudio[abr<=70]/worstaudio/bestaudio"
+    else:
+        audio_fmt = "bestaudio[format_note*=original]/bestaudio/best"
     ydl_opts = {
         "format": audio_fmt,
         "format_sort": CLIPPER_FORMAT_SORT,
@@ -869,9 +901,13 @@ def download_clip_sections(
     if cancel_event is not None and cancel_event.is_set():
         raise RuntimeError("CANCELLED_BY_USER")
 
-    vid = _extract_youtube_video_id(video_url) or "video"
+    vid = source_cache_id(video_url) or "video"
     total_sections = len(merged)
     is_http_url = str(video_url or "").strip().lower().startswith(("http://", "https://"))
+    if is_http_url and is_socks_proxy():
+        # ffmpeg cuts the sections and has no SOCKS support, so it would bypass the proxy.
+        # The caller falls back to downloading the whole video.
+        raise RuntimeError("section downloads do not work through a SOCKS proxy")
 
     base_opts: Dict = {
         "format": _format_for(fmt),

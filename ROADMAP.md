@@ -4,7 +4,7 @@ How Luna grows from a local media downloader into a complete local-first clippin
 
 ## Where we are
 
-The latest release is [v3.2.1](https://github.com/miqdadbadjuber/luna/releases/tag/v3.2.1). Luna now includes local video/audio downloading, Full Video Studio, AI Clipper Studio, a zero-API local scoring engine and upgraded Gemini/OpenAI highlight pipeline (with peak-preserving boundaries, adaptive long-VOD windows, and video-stream integrity checks), Free & Fast Mode, Light and Dark themes, and MCP server integration. See the [release notes](https://github.com/miqdadbadjuber/luna/releases/tag/v3.2.1) for the latest changes.
+The latest release is [v3.3.0](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.0). Luna now includes local video/audio downloading (YouTube, Kick, Instagram, and TikTok), Kick VOD clipping, an optional `LUNA_PROXY` setting, livestream signals (chat replay spikes, donation cues, and optional RapidOCR overlay reading), shared audio/video/chat cache reuse, Full Video Studio (including Video Trimmer workspaces), AI Clipper Studio, Local Whisper speech-sample language detection and device selection, optional Docker `WITH_MCP` builds, job concurrency and ZIP archive cleanup fixes, Light and Dark themes, and MCP server integration. See the [release notes](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.0) for the latest changes.
 
 ## What's next
 
@@ -12,9 +12,7 @@ The latest release is [v3.2.1](https://github.com/miqdadbadjuber/luna/releases/t
 
 | Version | Item | What it means |
 |---------|------|---------------|
-| v3.3.0 | Proxy support & Kick VODs | Optional `LUNA_PROXY` setting (`http://`, `https://`, `socks5://`) and Kick VOD support in AI Clipper. |
-| v3.3.x | Livestream signals & cache reuse | Chat replay spikes, mediashare/donation cues, and shared source cache reuse for multi-hour stream VODs (gated behind `eval_clips recall`). |
-| v3.x | Studio for Video Trimmer & saved presets | Open manually trimmed clips directly in Luna Studio and save reusable Studio export/look presets. |
+| v3.x | Saved Studio presets | Save and apply reusable look and export settings presets across Studio projects. |
 
 ## Release history
 
@@ -32,3 +30,4 @@ Every version below links to its notes on [GitHub](https://github.com/miqdadbadj
 | [v3.1.0](https://github.com/miqdadbadjuber/luna/releases/tag/v3.1.0) – [v3.1.2](https://github.com/miqdadbadjuber/luna/releases/tag/v3.1.2) | Free & Fast Mode, windowed local Whisper for multi-hour audio, CTranslate2 CUDA detection + CPU fallback, and Windows superscript device-name sanitization. |
 | [v3.2.0](https://github.com/miqdadbadjuber/luna/releases/tag/v3.2.0) | Highlight recall overhaul: peak-preserving boundaries, soft ranking penalties, adaptive Gemini 40k–100k windows with free-tier pacing & 30-day resume cache, Local `<= 2h` audio scoring, video-stream MP4 validation, audio 403 retry fallback, and `eval_clips recall` benchmark harness. |
 | [v3.2.1](https://github.com/miqdadbadjuber/luna/releases/tag/v3.2.1) | Preserved `video_lang` across cached fast-mode runs (#63), deterministic `*-orig` subtitle tie-breaking, atomic MCP downloads (#65), and Studio export/filmstrip temp cleanup (#56). |
+| [v3.3.0](https://github.com/miqdadbadjuber/luna/releases/tag/v3.3.0) | Optional `LUNA_PROXY` support with `socks5h://` DNS handling (#70), Kick downloads and VOD clipping with shared cache reuse (#71), livestream signals with bounded background chat fetching (#80), Video Trimmer in Full Video Studio (#77), Docker `WITH_MCP` build arg (#73), Local Whisper language detection and device selector (#80), job retry/status concurrency guards (#69), and download ZIP cleanup and deduplication fixes (#79). |

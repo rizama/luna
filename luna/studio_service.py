@@ -139,6 +139,17 @@ def _is_video_file_record(f: Any) -> bool:
     return ext in VIDEO_FILE_EXTS or not ext
 
 
+def _clip_seconds(value: Any) -> float:
+    """Seconds from a number or an "HH:MM:SS" string (Video Trimmer records); 0.0 when unreadable."""
+    total = 0.0
+    try:
+        for part in str(value or 0).split(":"):
+            total = total * 60 + float(part)
+    except ValueError:
+        return 0.0
+    return total
+
+
 def _is_trimmer_project(proj: Dict[str, Any]) -> bool:
     act = str(proj.get("action") or "").lower()
     cat = str(proj.get("category") or "").lower()
@@ -166,7 +177,8 @@ def _is_ai_short_clips_project(proj: Dict[str, Any]) -> bool:
 def _is_full_video_project(proj: Dict[str, Any]) -> bool:
     if not isinstance(proj, dict) or proj.get("virtual"):
         return False
-    if _is_trimmer_project(proj) or _is_ai_short_clips_project(proj):
+    # Trimmer workspaces open here too: their trims are plain video files.
+    if _is_ai_short_clips_project(proj):
         return False
     files = proj.get("files") or []
     return any(_is_video_file_record(f) for f in files)
@@ -1327,8 +1339,8 @@ def load_studio_project(project_id: str) -> Optional[Dict[str, Any]]:
         if dur <= 0.1:
             probed_dur, _, _ = _probe_video_info(clip_path)
             dur = probed_dur
-        src_st = float(f.get("start_time") or 0.0)
-        src_en = float(f.get("end_time") or 0.0)
+        src_st = _clip_seconds(f.get("start_time"))
+        src_en = _clip_seconds(f.get("end_time"))
         if dur <= 0.1:
             dur = max(1.0, src_en - src_st) if src_en > src_st else 30.0
 

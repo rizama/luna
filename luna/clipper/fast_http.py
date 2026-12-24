@@ -25,6 +25,8 @@ import weakref
 
 import requests
 
+from .config import network_proxy, requests_proxies
+
 try:
     from curl_cffi import requests as _cf_requests  # type: ignore
 except ImportError:
@@ -455,6 +457,16 @@ def _get_fast_ydl_class(ytdlp_mod: Any) -> type:
         return FastYoutubeDL
 
 
+def caption_api_options() -> Dict[str, Any]:
+    """Arguments that send YouTubeTranscriptApi through the user's proxy, empty without one."""
+    proxies = requests_proxies()
+    if not proxies:
+        return {}
+    sess = requests.Session()
+    sess.proxies.update(proxies)
+    return {"http_client": sess}
+
+
 def create_youtube_dl(ydl_opts: Dict[str, Any], ytdlp_mod: Any = None):
     """Instantiate ``YoutubeDL`` enhanced with parallel HTTP/2 range downloads.
 
@@ -464,6 +476,11 @@ def create_youtube_dl(ydl_opts: Dict[str, Any], ytdlp_mod: Any = None):
     """
     if ytdlp_mod is None:
         import yt_dlp as ytdlp_mod  # type: ignore
+
+    # One place for the user's proxy, so no yt-dlp caller has to remember it.
+    proxy = network_proxy()
+    if proxy and "proxy" not in ydl_opts:
+        ydl_opts = {**ydl_opts, "proxy": proxy}
 
     ydl_cls = getattr(ytdlp_mod, "YoutubeDL", None)
     if not isinstance(ydl_cls, type):

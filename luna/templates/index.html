@@ -359,6 +359,10 @@
                 <img src="/assets/tiktok-logo.svg?v=3" alt="TikTok" class="w-3.5 h-3.5 object-contain flex-shrink-0" />
                 <span class="platform-item-title truncate">TikTok</span>
               </div>
+              <div onclick="selectPlatformFromMenu('kick')" class="platform-menu-item" data-plat="kick">
+                <img src="/assets/kick-logo.svg?v=1" alt="Kick" class="w-3.5 h-3.5 object-contain flex-shrink-0" />
+                <span class="platform-item-title truncate">Kick</span>
+              </div>
             </div>
           </div>
 
@@ -835,6 +839,11 @@
               <span>TikTok</span>
               <span class="vault-u-count" id="vaultCountTiktok">0</span>
             </button>
+            <button type="button" role="tab" aria-selected="false" onclick="setVaultFilter('kick', this)"
+              class="vault-u-tab" data-filter="kick" id="btn-vault-plat-kick">
+              <span>Kick</span>
+              <span class="vault-u-count" id="vaultCountKick">0</span>
+            </button>
           </div>
 
           <!-- Right: Frameless Filter & Sort Dropdowns + Search Input -->
@@ -1258,13 +1267,13 @@
             <tr class="hover:bg-white/[0.02]">
               <td class="py-4 pl-0 pr-5 align-top whitespace-nowrap">
                 <div class="font-semibold text-white">Full HD Video</div>
-                <span class="block mt-0.5 text-[11px] text-zinc-400">YouTube · Reels · TikTok</span>
+                <span class="block mt-0.5 text-[11px] text-zinc-400">YouTube · Kick · Reels · TikTok</span>
               </td>
               <td class="py-4 px-4 align-top whitespace-nowrap">
                 <div class="font-mono text-zinc-200 text-[12.5px]">1080p / 720p · Crop</div>
                 <span class="block mt-0.5 text-[11px] text-zinc-400">No API key</span>
               </td>
-              <td class="py-4 pl-4 pr-0 align-top text-zinc-400">Download full YouTube videos (1080p or 720p at highest native frame rate, with optional aspect ratio crop), Instagram Reels, or clean TikTok MP4s, ready to edit in Full Video Studio.</td>
+              <td class="py-4 pl-4 pr-0 align-top text-zinc-400">Download full YouTube videos (1080p or 720p at highest native frame rate, with optional aspect ratio crop), Kick clips or VODs, Instagram Reels, or clean TikTok MP4s, ready to edit in Full Video Studio.</td>
             </tr>
 
             <tr class="hover:bg-white/[0.02]">
@@ -1294,7 +1303,7 @@
             <tr class="hover:bg-white/[0.02]">
               <td class="py-4 pl-0 pr-5 align-top whitespace-nowrap">
                 <div class="font-semibold text-white">Audio MP3</div>
-                <span class="block mt-0.5 text-[11px] text-zinc-400">YouTube · Reels · TikTok</span>
+                <span class="block mt-0.5 text-[11px] text-zinc-400">YouTube · Kick · Reels · TikTok</span>
               </td>
               <td class="py-4 px-4 align-top whitespace-nowrap">
                 <div class="font-mono text-zinc-200 text-[12.5px]">320 kbps stereo .MP3</div>
@@ -1375,7 +1384,7 @@
                 <div class="font-semibold text-white">Full Video Studio</div>
                 <span class="block mt-0.5 text-[11px] text-zinc-400">Non-Destructive NLE</span>
               </td>
-              <td class="py-4 px-4 align-top text-zinc-300">YouTube Full Video, Instagram Reels, TikTok MP4</td>
+              <td class="py-4 px-4 align-top text-zinc-300">YouTube Full Video, Video Trimmer, Kick, Instagram Reels, TikTok MP4</td>
               <td class="py-4 pl-4 pr-0 align-top text-zinc-400">Multi-block timeline cuts, Auto Cut Silence, 2D Speed Curve, Aspect Ratio reframing, 6 Looks + 7 Adjust sliders, Smart Audio, multi-layer music &amp; volume keyframes, and MP3 extraction.</td>
             </tr>
             <tr class="hover:bg-white/[0.02]">
@@ -1525,7 +1534,7 @@
             <span class="text-zinc-400 font-mono text-[11px]">Settings &rarr; AI Providers</span>
           </div>
           <p class="text-xs text-zinc-400 leading-relaxed">
-            Studio downloads (Full HD Video, Video Trimmer, Instagram Reels, TikTok Clean, and Audio MP3) work with zero API keys. In AI Clipper, you can run without AI API keys using <strong>Local (No API Key)</strong> + <strong>Auto (YouTube Captions First)</strong> (internet is still required to fetch YouTube videos and captions), or add cloud keys in <strong>Settings &rarr; AI Providers</strong> using the key-link shortcut, hover info hints, <strong>Test Connection</strong>, <strong>Change Key</strong>, or Trash key removal:
+            Studio downloads (Full HD Video, Video Trimmer, Kick, Instagram Reels, TikTok Clean, and Audio MP3) work with zero API keys. In AI Clipper, you can run without AI API keys using <strong>Local (No API Key)</strong> + <strong>Auto (YouTube Captions First)</strong> (internet is still required to fetch videos and captions), or add cloud keys in <strong>Settings &rarr; AI Providers</strong> using the key-link shortcut, hover info hints, <strong>Test Connection</strong>, <strong>Change Key</strong>, or Trash key removal:
           </p>
           <ul class="guide-flow-step-points">
             <li><strong>Clip Analysis Provider:</strong> Choose Auto, OpenAI-compatible (OpenAI, OpenRouter, custom base URLs with automatic chat model loading), Google Gemini, or Local (No API Key) local scoring using captions, heatmap, and audio cues.</li>
@@ -1559,7 +1568,7 @@
         <!-- Item 5: Optional Add-ons -->
         <div class="pt-6 space-y-2.5">
           <div class="flex items-center justify-between gap-2 text-xs">
-            <span class="text-sm font-semibold text-white">5. Optional Extras (Local Faster-Whisper &amp; MCP Server)</span>
+            <span class="text-sm font-semibold text-white">5. Optional Extras (Local Faster-Whisper, Stream Alert OCR &amp; MCP Server)</span>
             <span class="text-zinc-400 font-mono text-[11px]">optional packages</span>
           </div>
           <div class="subpage-cmd-box" onclick="copySnippet('pip install -r requirements-whisper.txt', this)">
@@ -1582,7 +1591,7 @@
             </button>
           </div>
           <p class="text-xs text-zinc-400 leading-relaxed">
-            <code class="font-mono text-zinc-300">faster-whisper</code> is omitted from the default installer to keep downloads lightweight. Install <code class="font-mono text-zinc-300">requirements-whisper.txt</code> inside your <code class="font-mono text-zinc-300">.venv</code> to enable offline transcription, or <code class="font-mono text-zinc-300">requirements-mcp.txt</code> to expose Luna tools via <code class="font-mono text-zinc-300">luna/mcp_server.py</code>.
+            <code class="font-mono text-zinc-300">faster-whisper</code> is omitted from the default installer to keep downloads lightweight. Install <code class="font-mono text-zinc-300">requirements-whisper.txt</code> inside your <code class="font-mono text-zinc-300">.venv</code> to enable offline transcription, <code class="font-mono text-zinc-300">requirements-signals.txt</code> to read on-screen donation alerts with RapidOCR on finished livestream VODs, or <code class="font-mono text-zinc-300">requirements-mcp.txt</code> to expose Luna tools via <code class="font-mono text-zinc-300">luna/mcp_server.py</code>.
           </p>
         </div>
 
@@ -1605,7 +1614,8 @@
         <div class="pl-4 text-zinc-300">├── 02-YouTube-Full\ <span class="text-zinc-500">// Full YouTube videos, Trimmer batches &amp; Studio *_edited.mp4</span></div>
         <div class="pl-4 text-zinc-300">├── 03-Instagram-Reels\ <span class="text-zinc-500">// Instagram Reels videos</span></div>
         <div class="pl-4 text-zinc-300">├── 04-TikTok-Clean\ <span class="text-zinc-500">// TikTok videos without a watermark</span></div>
-        <div class="pl-4 text-zinc-300">└── 05-Audio-MP3\ <span class="text-zinc-500">// 320 kbps Audio MP3 workspaces</span></div>
+        <div class="pl-4 text-zinc-300">├── 05-Audio-MP3\ <span class="text-zinc-500">// 320 kbps Audio MP3 workspaces</span></div>
+        <div class="pl-4 text-zinc-300">└── 06-Kick\ <span class="text-zinc-500">// Kick clips and VODs</span></div>
       </div>
 
       <!-- Vault Management Features (Cardless Docs Layout) -->
@@ -1613,14 +1623,14 @@
         <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
           <span class="font-semibold text-white">Strict Workspace Isolation</span>
           <p class="text-zinc-400 leading-relaxed">
-            Every workspace carries a clear type label (<code class="font-mono text-zinc-300">YouTube</code>, <code class="font-mono text-zinc-300">Instagram Reels</code>, <code class="font-mono text-zinc-300">TikTok</code>, <code class="font-mono text-zinc-300">Video Trimmer</code>, <code class="font-mono text-zinc-300">Audio MP3</code>, or <code class="font-mono text-zinc-300">AI Clipper</code>). When downloading into an existing workspace, <strong>Use Existing</strong> shows only matching types and blocks cross-type merges so video, trimmer, and MP3 libraries stay clean. <strong>AI Short Clips</strong> always creates a new workspace.
+            Every workspace carries a clear type label (<code class="font-mono text-zinc-300">YouTube</code>, <code class="font-mono text-zinc-300">Kick</code>, <code class="font-mono text-zinc-300">Instagram Reels</code>, <code class="font-mono text-zinc-300">TikTok</code>, <code class="font-mono text-zinc-300">Video Trimmer</code>, <code class="font-mono text-zinc-300">Audio MP3</code>, or <code class="font-mono text-zinc-300">AI Clipper</code>). When downloading into an existing workspace, <strong>Use Existing</strong> shows only matching types and blocks cross-type merges so video, trimmer, and MP3 libraries stay clean. <strong>AI Short Clips</strong> always creates a new workspace.
           </p>
         </div>
 
         <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
           <span class="font-semibold text-white">Open in Luna Studio</span>
           <p class="text-zinc-400 leading-relaxed">
-            Launch <strong>Full Video Studio</strong> directly from YouTube Full Video, Instagram Reels, or TikTok MP4 workspaces, or <strong>AI Clipper Studio</strong> from AI Short Clips. Clicking <strong>Export</strong> saves a new <code class="font-mono text-zinc-300">*_edited.mp4</code> right inside the same workspace while leaving your original source file untouched.
+            Launch <strong>Full Video Studio</strong> directly from YouTube Full Video, Video Trimmer, Kick, Instagram Reels, or TikTok MP4 workspaces, or <strong>AI Clipper Studio</strong> from AI Short Clips. Clicking <strong>Export</strong> saves a new <code class="font-mono text-zinc-300">*_edited.mp4</code> right inside the same workspace while leaving your original source file untouched.
           </p>
         </div>
 
@@ -1634,7 +1644,7 @@
         <div class="py-3.5 grid grid-cols-1 sm:grid-cols-[180px_1fr] gap-2 sm:gap-6 text-xs">
           <span class="font-semibold text-white">Move Storage &amp; Storage Breakdown</span>
           <p class="text-zinc-400 leading-relaxed">
-            Change the active storage root anytime from <strong>Settings &rarr; Media Storage &rarr; Move Folder</strong> to relocate or migrate saved media. The interactive <strong>Media Storage</strong> donut chart shows exact usage across <code class="font-mono text-zinc-300">AI Clipper</code>, <code class="font-mono text-zinc-300">YouTube Video</code>, <code class="font-mono text-zinc-300">Video Trimmer</code>, <code class="font-mono text-zinc-300">Instagram Reels</code>, <code class="font-mono text-zinc-300">TikTok</code>, and <code class="font-mono text-zinc-300">Audio MP3</code>.
+            Change the active storage root anytime from <strong>Settings &rarr; Media Storage &rarr; Move Folder</strong> to relocate or migrate saved media. The interactive <strong>Media Storage</strong> donut chart shows exact usage across <code class="font-mono text-zinc-300">AI Clipper</code>, <code class="font-mono text-zinc-300">YouTube Video</code>, <code class="font-mono text-zinc-300">Video Trimmer</code>, <code class="font-mono text-zinc-300">Kick</code>, <code class="font-mono text-zinc-300">Instagram Reels</code>, <code class="font-mono text-zinc-300">TikTok</code>, and <code class="font-mono text-zinc-300">Audio MP3</code>.
           </p>
         </div>
 
@@ -1669,7 +1679,7 @@
             </svg>
           </div>
           <p class="text-xs text-zinc-400 mt-2 hidden leading-relaxed">
-            Luna checks that the link uses <code class="font-mono text-zinc-300">http://</code> or <code class="font-mono text-zinc-300">https://</code>, resolves to a public host, and comes from YouTube, Instagram, or TikTok. Check the link and try again.
+            Luna checks that the link uses <code class="font-mono text-zinc-300">http://</code> or <code class="font-mono text-zinc-300">https://</code>, resolves to a public host, and comes from YouTube, Kick, Instagram, or TikTok. Check the link and try again.
           </p>
         </div>
 
@@ -1741,7 +1751,7 @@
             </svg>
           </div>
           <p class="text-xs text-zinc-400 mt-2 hidden leading-relaxed">
-            Luna enforces strict workspace type isolation so Full Video, Video Trimmer, Audio MP3, Instagram Reels, TikTok, and AI Clipper libraries stay cleanly separated and open in the right Studio mode. AI Short Clips always requires a new workspace name so each clipping run keeps its own Clipper Canvas, source metadata, and transcripts.
+            Luna enforces strict workspace type isolation so Full Video, Video Trimmer, Audio MP3, Kick, Instagram Reels, TikTok, and AI Clipper libraries stay cleanly separated and open in the right Studio mode. AI Short Clips always requires a new workspace name so each clipping run keeps its own Clipper Canvas, source metadata, and transcripts.
           </p>
         </div>
 
@@ -2042,6 +2052,68 @@
                           <button type="button" role="option" data-value="whisper" data-label="Local Whisper" onclick="selectTranscribe('whisper')"
                             class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
                             <span>Local Whisper</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                    <span class="luna-setting-control-aside" aria-hidden="true"></span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Local Whisper device: shown while Local Whisper can run (Auto or Local Whisper provider) -->
+              <div class="luna-setting-row" id="whisperDeviceRow">
+                <div class="luna-setting-row-left">
+                  <div class="luna-setting-label-row luna-info-anchor">
+                    <label class="luna-setting-label" for="whisperDeviceTrigger">Local Whisper device</label>
+                    <button type="button" id="whisperDeviceInfoBtn" aria-expanded="false" aria-controls="whisperDeviceInfoPopover"
+                      aria-label="About Local Whisper device"
+                      onclick="toggleOptionInfoPopover('whisperDeviceInfoPopover', 'whisperDeviceInfoBtn', event)"
+                      class="luna-info-btn">
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6.25"></circle>
+                        <path d="M8 7.2v3.6" stroke-linecap="round"></path>
+                        <circle cx="8" cy="4.9" r="0.7" fill="currentColor" stroke="none"></circle>
+                      </svg>
+                    </button>
+                    <div id="whisperDeviceInfoPopover" class="luna-info-popover hidden">
+                      <div class="font-medium text-white mb-1">Local Whisper Device</div>
+                      <p class="text-[11px] text-zinc-400">Auto uses an NVIDIA GPU when its CUDA libraries are installed and falls back to the CPU otherwise. GPU (CUDA) only stops with an error instead of falling back.</p>
+                    </div>
+                  </div>
+                </div>
+                <div class="luna-setting-row-control">
+                  <div class="luna-setting-control-slot">
+                    <div class="luna-setting-control-main">
+                      <div class="relative" id="whisperDeviceMenuWrap">
+                        <input type="hidden" id="selectWhisperDevice" value="auto">
+                        <button type="button" id="whisperDeviceTrigger" onclick="toggleMenu('whisperDeviceTrigger', 'whisperDeviceMenu')"
+                          aria-haspopup="listbox" aria-expanded="false" aria-controls="whisperDeviceMenu"
+                          class="t-input w-full px-3 text-xs text-white text-left cursor-pointer">
+                          <span id="whisperDeviceTriggerLabel" class="font-sans flex-1 min-w-0 truncate">Auto (GPU if available)</span>
+                          <svg class="ml-auto w-3.5 h-3.5 text-zinc-500 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </button>
+
+                        <div id="whisperDeviceMenu" role="listbox" aria-label="Local Whisper device"
+                          class="hidden fixed z-[140] rounded-xl border border-white/[0.08] bg-[#171717] p-1 shadow-[0_16px_36px_rgba(0,0,0,0.75)] max-h-[280px] overflow-y-auto">
+                          <div class="relative z-[2] px-2.5 py-1.5 text-[11px] font-sans text-zinc-500">Device</div>
+
+                          <button type="button" role="option" data-value="auto" data-label="Auto (GPU if available)" onclick="selectWhisperDevice('auto')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>Auto (GPU if available)</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="cpu" data-label="CPU only" onclick="selectWhisperDevice('cpu')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>CPU only</span>
+                            <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                          </button>
+
+                          <button type="button" role="option" data-value="cuda" data-label="GPU (CUDA) only" onclick="selectWhisperDevice('cuda')"
+                            class="settings-menu-item relative z-[2] w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-zinc-200 transition cursor-pointer">
+                            <span>GPU (CUDA) only</span>
                             <svg class="select-check ml-auto w-3.5 h-3.5 text-emerald-400 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                           </button>
                         </div>
@@ -2681,6 +2753,26 @@
               </div>
               <div id="storageBreakdownLegend" class="luna-storage-legend"></div>
             </div>
+
+            <!-- Network proxy: for sites an ISP blocks. A system VPN needs nothing here. -->
+            <div id="networkProxyBlock" class="pt-3 mt-1 border-t border-white/[0.06] space-y-2">
+              <div class="flex items-center justify-between text-xs">
+                <label class="font-medium text-zinc-200" for="inputNetworkProxy">Network Proxy</label>
+                <button type="button" id="btnSaveNetworkProxy" onclick="saveNetworkProxy()"
+                  class="text-[11px] text-zinc-400 hover:text-white transition flex items-center gap-1.5 font-sans cursor-pointer group">
+                  <i data-lucide="save" class="w-3.5 h-3.5 text-zinc-500 group-hover:text-white transition-colors"></i>
+                  <span>Save Proxy</span>
+                </button>
+              </div>
+              <div class="t-input-wrap">
+                <div class="t-input">
+                  <input type="text" id="inputNetworkProxy" value="" autocomplete="off" spellcheck="false"
+                    placeholder="Empty = direct. Example: socks5h://127.0.0.1:1080"
+                    class="w-full h-full bg-transparent px-3 text-xs font-mono text-white placeholder-zinc-500 outline-none" />
+                </div>
+              </div>
+              <p class="text-[11px] text-zinc-500">Used for downloads, captions and previews when your ISP blocks a site. AI providers connect directly. Leave empty when you use a VPN.</p>
+            </div>
           </div>
 
           <!-- Pane 3: System Status -->
@@ -3175,7 +3267,7 @@
       class="bg-[#171717] border border-white/[0.08] rounded-2xl p-6 max-w-sm w-full shadow-[0_25px_70px_rgba(0,0,0,0.95)] transform transition-all duration-150 scale-95 opacity-0">
       <h3 id="noticeModalHeading" class="text-sm font-semibold text-white">Invalid URL</h3>
       <p id="noticeModalDesc" class="text-xs text-zinc-400 mt-1.5 leading-relaxed">
-        The video link is invalid. Make sure it starts with https:// and comes from YouTube, Instagram, or TikTok.
+        The video link is invalid. Make sure it starts with https:// and comes from YouTube, Kick, Instagram, or TikTok.
       </p>
       <div class="flex items-center justify-end gap-2 mt-6 pt-3 border-t border-white/[0.06]">
         <button type="button" onclick="closeNoticeModal()"

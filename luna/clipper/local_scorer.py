@@ -624,8 +624,14 @@ def score_segments_locally(
     chapters: Optional[List[Dict]] = None,
     audio_signals: Optional[Tuple[List[float], List[float], List[float]]] = None,
     trace: Optional[Dict] = None,
+    signals=None,
 ) -> List[Dict]:
-    """Select diverse, non-overlapping highlights locally using multi-signal acoustic, prominence, and narrative cues."""
+    """Select diverse, non-overlapping highlights locally using multi-signal acoustic, prominence, and narrative cues.
+
+    ``signals`` is an optional ``signals.StreamSignals`` (chat replay, mediashare
+    and donation alerts) for finished livestreams. When present it adds a
+    stream-audience score and anchors windows just before each paid alert and chat spike.
+    """
     if not segments:
         if trace is not None:
             trace["candidates"] = []
@@ -641,6 +647,7 @@ def score_segments_locally(
     else:
         loudness, excite, audio_burst = compute_audio_signals(media_path, eff_duration)
     has_audio = any(v > 0.0 for v in loudness) or any(v > 0.0 for v in audio_burst)
+    use_stream = signals is not None and signals.has_any()
     enriched_heatmap = compute_heatmap_prominence(heatmap)
     has_heatmap = bool(enriched_heatmap)
     focus_terms = _extract_focus_terms(focus_prompt)
@@ -1143,7 +1150,11 @@ def score_segments_locally(
             "title": "",
             "caption": "",
             "clip_mode": "zero_api",
-            "signal_tags": _build_signal_tags(heat_v, aud_j, aud_e, aud_b, react_v, hook_v, narr_v, focus_hits),
+            "signal_tags": (
+                (signals.window_labels(s0, e0) if use_stream else [])
+                + _build_signal_tags(heat_v, aud_j, aud_e, aud_b, react_v, hook_v, narr_v, focus_hits)
+            )[:3],
+            "_stream": signals.window_score(s0, e0) if use_stream else 0.0,
             "_heat": heat_v,
             "_aud_j": aud_j,
             "_aud_e": aud_e,
@@ -1295,6 +1306,21 @@ def score_segments_locally(
             s_idx = _seg_idx_for_time(max(0.0, r_t - 12.0))
             _build_window_from(s_idx)
 
+    # 4b. Livestream anchors: one window right before each paid alert / mediashare (the setup),
+    # and one about half a minute before each chat explosion (viewers type after the moment).
+    if use_stream and n >= 2:
+        anchors: List[float] = [max(0.0, ev.start - 2.5) for ev in signals.events[:300]]
+        spikes = sorted(((v, float(t)) for t, v in enumerate(signals.chat_ratio) if v >= 2.2), reverse=True)
+        picked_spikes: List[float] = []
+        for _v, t_sec in spikes:
+            if all(abs(t_sec - prev) >= 30.0 for prev in picked_spikes):
+                picked_spikes.append(t_sec)
+            if len(picked_spikes) >= max(6, num_clips * 3):
+                break
+        anchors.extend(max(0.0, t_sec - 30.0) for t_sec in picked_spikes)
+        for anchor in anchors:
+            _build_window_from(_seg_idx_for_time(anchor))
+
     # 5. Heatmap prominence + Acoustic surge anchors for ALL content types (lead-in adapted by type)
     if n >= 2 and (enriched_heatmap or has_audio):
         peak_times: List[Tuple[float, float]] = []
@@ -1374,6 +1400,10 @@ def score_segments_locally(
             c["_hook_v"], c["_narr_v"], c["_tfidf_v"], c["_open_v"],
             c["_punct_v"], pace_v, c["_end_b"],
         )
+        if use_stream:
+            # The live audience (mediashare, donations, chat floods) is the strongest
+            # evidence a stream moment landed, so it carries a third of the rank.
+            base = 0.65 * base + 0.35 * c["_stream"] + 0.25 * max(0.0, c["_stream"] - 0.5)
         # Suppress dull channel intros in the opening 35s on videos > 3m unless genuinely viral/focused
         intro_mult = 1.0
         if (
