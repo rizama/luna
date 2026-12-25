@@ -2107,7 +2107,7 @@ html[data-theme="light"] .an-setup-head .an-hero-title {
 
 .an-hero-capsule {
   width: 100%;
-  max-width: 760px;
+  max-width: none;
   margin: 0 auto;
   min-height: 52px;
   padding: 8px 10px 8px 18px;
@@ -2173,7 +2173,7 @@ html[data-theme="light"] .an-setup-head .an-hero-title {
 
 .an-setup-options {
   width: 100%;
-  max-width: 820px;
+  max-width: none;
   margin: 8px auto 0;
   padding: 20px;
   text-align: left;
@@ -2210,7 +2210,7 @@ html[data-theme="light"] .an-setup-head .an-hero-title {
 
 .an-hero .an-form-actions {
   width: 100%;
-  max-width: 820px;
+  max-width: none;
   margin: 0 auto;
   justify-content: center;
 }
@@ -2222,7 +2222,7 @@ html[data-theme="light"] .an-setup-head .an-hero-title {
 
 .an-hero .an-job {
   width: 100%;
-  max-width: 820px;
+  max-width: none;
   margin-left: auto;
   margin-right: auto;
 }
