@@ -72,6 +72,26 @@ RAW_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,160}$")
 MAX_TRIM_DELTA_S = 120.0
 MIN_CLIP_DURATION_S = 1.0
 ALLOWED_ASPECT_RATIOS = frozenset({"9:16", "3:4", "1:1", "16:9", "original"})
+ALLOWED_FRAMING_MODES = frozenset({"auto", "dual_face", "gaming"})
+
+
+def normalize_framing_options(
+    aspect_ratio: str,
+    use_face_detect: Any = False,
+    framing_mode: Any = "auto",
+) -> Tuple[bool, str]:
+    raw_mode = str(framing_mode if framing_mode is not None else "auto").strip().lower() or "auto"
+    if raw_mode not in ALLOWED_FRAMING_MODES:
+        raise AnalysisValidationError("framing_mode must be 'auto', 'dual_face', or 'gaming'.")
+    if not isinstance(use_face_detect, bool):
+        raise AnalysisValidationError("use_face_detect must be a boolean.")
+    if aspect_ratio in ("16:9", "original"):
+        return False, "auto"
+    if aspect_ratio in ("3:4", "1:1") and raw_mode in ("dual_face", "gaming"):
+        return True, "auto"
+    if aspect_ratio == "9:16" and raw_mode in ("dual_face", "gaming"):
+        return True, raw_mode
+    return use_face_detect, "auto"
 ALLOWED_RENDER_MODES = frozenset({"individual", "merged"})
 MIN_ANALYSIS_RANGE_S = 15.0
 MIN_MERGED_CLIPS = 2
@@ -1404,6 +1424,8 @@ def _as_render_job_response(job: Dict[str, Any]) -> Dict[str, Any]:
         "error": job.get("error"),
         "render_mode": job.get("render_mode") or "individual",
         "branding_applied": bool(job.get("branding_applied")),
+        "use_face_detect": bool(job.get("use_face_detect")),
+        "framing_mode": job.get("framing_mode") or "auto",
     }
 
 
@@ -1605,6 +1627,8 @@ def create_render_job(
     render_mode: str = "individual",
     compilation_title: Optional[str] = None,
     branding: Optional[Dict[str, Any]] = None,
+    use_face_detect: bool = False,
+    framing_mode: str = "auto",
 ) -> Dict[str, Any]:
     analysis = load_analysis(analysis_id)
     prepared_branding = _prepare_render_branding(branding) if branding is not None else None
@@ -1642,6 +1666,7 @@ def create_render_job(
     ratio = str(aspect_ratio or "9:16").strip()
     if ratio not in ALLOWED_ASPECT_RATIOS:
         raise AnalysisValidationError("Unsupported aspect ratio.")
+    eff_fd, eff_mode = normalize_framing_options(ratio, use_face_detect, framing_mode)
     ws = str(workspace_name or "Analyze Picks").strip()[:80] or "Analyze Picks"
     if ws in (".", "..") or "/" in ws or "\\" in ws:
         raise AnalysisValidationError("Invalid workspace name.")
@@ -1657,12 +1682,14 @@ def create_render_job(
         "error": None,
         "render_mode": mode,
         "branding_applied": False,
+        "use_face_detect": eff_fd,
+        "framing_mode": eff_mode,
     }
     with _render_jobs_lock:
         _render_jobs[job_id] = job
     threading.Thread(
         target=_run_render_job,
-        args=(job_id, aid, wanted, ratio, ws, mode, title, prepared_branding),
+        args=(job_id, aid, wanted, ratio, ws, mode, title, prepared_branding, eff_fd, eff_mode),
         daemon=True,
         name=f"luna-analyze-render-{job_id}",
     ).start()
@@ -1749,6 +1776,7 @@ def _save_render_files_to_vault(
     aspect_ratio: str,
     files_for_proj: List[Dict[str, Any]],
     burned_captions: bool = False,
+    framing_mode: str = "auto",
 ) -> Any:
     save_kwargs = {
         "action": "ai_clip",
@@ -1762,7 +1790,7 @@ def _save_render_files_to_vault(
         "transcript": {"segments": analysis.get("transcript") or []},
         "scoring_mode": "analyze",
         "download_mode": "analyze",
-        "framing_mode": "auto",
+        "framing_mode": framing_mode,
         "hook_5s": False,
         "burn_captions": bool(burned_captions),
     }
@@ -1824,6 +1852,8 @@ def _run_render_job(
     render_mode: str = "individual",
     compilation_title: Optional[str] = None,
     branding: Optional[Dict[str, Any]] = None,
+    use_face_detect: bool = False,
+    framing_mode: str = "auto",
 ) -> None:
     if render_mode == "merged":
         _run_merged_render_job(
@@ -1834,6 +1864,8 @@ def _run_render_job(
             workspace_name,
             compilation_title,
             branding,
+            use_face_detect,
+            framing_mode,
         )
         return
     app_mod = _app_module()
@@ -1886,10 +1918,10 @@ def _run_render_job(
             highlights,
             aspect_ratio=aspect_ratio,
             out_dir=render_root,
-            use_face_detect=False,
+            use_face_detect=use_face_detect,
             on_progress=on_progress,
             transcript_segments=transcript_segments,
-            framing_mode="auto",
+            framing_mode=framing_mode,
             target_quality="1080",
         )
 
@@ -1990,6 +2022,7 @@ def _run_render_job(
                 aspect_ratio=aspect_ratio,
                 files_for_proj=files_for_proj,
                 burned_captions=subtitle_enabled,
+                framing_mode=framing_mode,
             )
             if saved_proj:
                 vault_urls = {
@@ -2037,6 +2070,8 @@ def _run_merged_render_job(
     workspace_name: str,
     compilation_title: Optional[str] = None,
     branding: Optional[Dict[str, Any]] = None,
+    use_face_detect: bool = False,
+    framing_mode: str = "auto",
 ) -> None:
     app_mod = _app_module()
     render_root = os.path.join(analysis_dir_path(analysis_id), "renders", job_id)
@@ -2088,10 +2123,10 @@ def _run_merged_render_job(
             highlights,
             aspect_ratio=aspect_ratio,
             out_dir=render_root,
-            use_face_detect=False,
+            use_face_detect=use_face_detect,
             on_progress=on_progress,
             transcript_segments=transcript_segments,
-            framing_mode="auto",
+            framing_mode=framing_mode,
             target_quality="1080",
         )
         if not isinstance(shorts, list) or len(shorts) != len(highlights):
@@ -2201,6 +2236,7 @@ def _run_merged_render_job(
             aspect_ratio=aspect_ratio,
             files_for_proj=files_for_proj,
             burned_captions=subtitle_enabled,
+            framing_mode=framing_mode,
         )
         if saved_proj:
             vault_urls = {

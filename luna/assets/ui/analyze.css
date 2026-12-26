@@ -309,6 +309,11 @@ select {
   padding-right: 34px;
 }
 
+select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 input:focus-visible,
 select:focus-visible,
 button:focus-visible,
@@ -974,6 +979,12 @@ input::placeholder {
 
 .an-render-controls .an-field {
   min-width: 150px;
+}
+
+.an-framing-hint {
+  flex-basis: 100%;
+  margin: -2px 0 0;
+  line-height: 1.45;
 }
 
 .an-merge-queue {

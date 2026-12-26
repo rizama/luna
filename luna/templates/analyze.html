@@ -535,6 +535,15 @@
             </select>
           </div>
           <div class="an-field">
+            <label for="anFramingMode">Crop / Framing</label>
+            <select id="anFramingMode" aria-describedby="anFramingHint">
+              <option value="center">Center Crop</option>
+              <option value="face_track">Face Track</option>
+              <option value="dual_face">Dual Split (2 pembicara)</option>
+              <option value="gaming">Gaming Split</option>
+            </select>
+          </div>
+          <div class="an-field">
             <label for="anWorkspaceName">Workspace name</label>
             <input id="anWorkspaceName" type="text" class="an-input" value="Analyze Picks" maxlength="80" />
           </div>
@@ -550,6 +559,7 @@
             <input id="anCompilationTitle" type="text" class="an-input" maxlength="120" placeholder="Optional" />
           </div>
           <button type="button" id="anRenderBtn" class="an-btn an-btn-primary">Render selected</button>
+          <small id="anFramingHint" class="an-hint an-framing-hint"></small>
         </div>
         <div id="anMergeQueue" class="an-merge-queue" hidden></div>
       </section>

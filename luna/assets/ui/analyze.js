@@ -4,6 +4,13 @@
 
   var THEME_KEY = 'luna_ui_theme';
   var NAV_LAYOUT_KEY = 'luna_nav_layout';
+  var FRAMING_KEY = 'luna_analyze_framing_v1';
+  var FRAMING_MODES = {
+    center: { label: 'Center Crop', use_face_detect: false, framing_mode: 'auto' },
+    face_track: { label: 'Face Track', use_face_detect: true, framing_mode: 'auto' },
+    dual_face: { label: 'Dual Split (2 pembicara)', use_face_detect: true, framing_mode: 'dual_face' },
+    gaming: { label: 'Gaming Split', use_face_detect: true, framing_mode: 'gaming' }
+  };
   var MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
   var MAX_TRANSCRIPT_BYTES = 5 * 1024 * 1024;
 
@@ -29,6 +36,7 @@
     analysis: null,
     selectedOrder: [],
     renderMode: 'individual',
+    preferredFraming: 'center',
     transcript: null,
     filters: { search: '', score: 'all', sort: 'virality', markedOnly: false },
     playhead: 0,
@@ -1247,6 +1255,95 @@
     }));
   }
 
+  function normalizeFramingPref(value) {
+    var raw = String(value === null || value === undefined ? '' : value).trim().toLowerCase();
+    return Object.prototype.hasOwnProperty.call(FRAMING_MODES, raw) ? raw : 'center';
+  }
+
+  function readFramingPref() {
+    try {
+      return normalizeFramingPref(window.localStorage.getItem(FRAMING_KEY));
+    } catch (_) {
+      return 'center';
+    }
+  }
+
+  function saveFramingPref(value) {
+    try {
+      window.localStorage.setItem(FRAMING_KEY, normalizeFramingPref(value));
+    } catch (_) {
+      /* ignore storage errors */
+    }
+  }
+
+  function effectiveFramingKey(ratio, preferred) {
+    var safe = normalizeFramingPref(preferred);
+    if (ratio === '16:9' || ratio === 'original') return 'center';
+    if ((ratio === '3:4' || ratio === '1:1') && (safe === 'dual_face' || safe === 'gaming')) {
+      return 'face_track';
+    }
+    return safe;
+  }
+
+  function framingPayloadFor(key) {
+    var entry = FRAMING_MODES[normalizeFramingPref(key)];
+    return {
+      use_face_detect: !!entry.use_face_detect,
+      framing_mode: entry.framing_mode
+    };
+  }
+
+  function framingLabelFromJob(job) {
+    if (!job || !job.use_face_detect) return 'Center Crop';
+    if (job.framing_mode === 'dual_face') return 'Dual Split';
+    if (job.framing_mode === 'gaming') return 'Gaming Split';
+    return 'Face Track';
+  }
+
+  function framingHintText(ratio, effective) {
+    if (ratio === '16:9' || ratio === 'original') {
+      return '16:9 / Original memakai frame asli tanpa crop pembicara.';
+    }
+    if (ratio === '3:4' || ratio === '1:1') {
+      var base = 'Dual Split & Gaming Split hanya tersedia untuk 9:16.';
+      if (effective === 'face_track') {
+        return base + ' Analisis wajah membuat render sedikit lebih lama.';
+      }
+      return base;
+    }
+    if (effective === 'face_track') {
+      return 'Mengikuti 1 pembicara utama. Analisis wajah membuat render sedikit lebih lama.';
+    }
+    if (effective === 'dual_face') {
+      return 'Menumpuk atas-bawah 2 pembicara. Analisis wajah membuat render sedikit lebih lama.';
+    }
+    if (effective === 'gaming') {
+      return 'Facecam atas, gameplay bawah. Analisis wajah membuat render sedikit lebih lama.';
+    }
+    return 'Crop statis di tengah (paling cepat).';
+  }
+
+  function syncFramingControl() {
+    var ratioEl = $('anAspectRatio');
+    var select = $('anFramingMode');
+    if (!ratioEl || !select) return;
+    var ratio = ratioEl.value;
+    var lockedToCenter = ratio === '16:9' || ratio === 'original';
+    var splitAllowed = ratio === '9:16';
+    select.disabled = lockedToCenter;
+    Array.prototype.forEach.call(select.options, function (option) {
+      if (option.value === 'dual_face' || option.value === 'gaming') {
+        option.disabled = !splitAllowed;
+      } else {
+        option.disabled = false;
+      }
+    });
+    var effective = effectiveFramingKey(ratio, state.preferredFraming);
+    select.value = effective;
+    var hint = $('anFramingHint');
+    if (hint) hint.textContent = framingHintText(ratio, effective);
+  }
+
   function updateRenderBar() {
     var count = state.selectedOrder.length;
     var merged = state.renderMode === 'merged';
@@ -1288,11 +1385,15 @@
       toast('Select at least 2 clips to merge.', 'error');
       return;
     }
+    var ratio = $('anAspectRatio').value;
+    var framingOpt = framingPayloadFor(effectiveFramingKey(ratio, state.preferredFraming));
     var payload = {
       clip_ids: clipIds,
-      aspect_ratio: $('anAspectRatio').value,
+      aspect_ratio: ratio,
       workspace_name: $('anWorkspaceName').value.trim() || 'Analyze Picks',
-      render_mode: merged ? 'merged' : 'individual'
+      render_mode: merged ? 'merged' : 'individual',
+      use_face_detect: framingOpt.use_face_detect,
+      framing_mode: framingOpt.framing_mode
     };
     if (merged) {
       var title = $('anCompilationTitle').value.trim();
@@ -1349,7 +1450,7 @@
       if (job.status === 'completed') {
         stopRenderPoll();
         $('anRenderBtn').disabled = false;
-        setRenderProgress(100, 'Render complete.');
+        setRenderProgress(100, 'Rendered with ' + framingLabelFromJob(job) + '.');
         renderRenderResults(job);
         return;
       }
@@ -1368,6 +1469,7 @@
   function renderRenderResults(job) {
     var host = $('anRenderResults');
     while (host.firstChild) host.removeChild(host.firstChild);
+    host.appendChild(el('span', { className: 'an-render-info', text: 'Rendered with ' + framingLabelFromJob(job) }));
     if (job.branding_applied) {
       host.appendChild(el('span', { className: 'an-render-info', text: 'Branding applied' }));
     }
@@ -2754,8 +2856,18 @@
       updateRenderBar();
     });
 
+    state.preferredFraming = readFramingPref();
+    syncFramingControl();
+
     $('anAspectRatio').addEventListener('change', function () {
+      syncFramingControl();
       updateBrandingPreview();
+    });
+    $('anFramingMode').addEventListener('change', function (event) {
+      var next = normalizeFramingPref(event.target.value);
+      state.preferredFraming = next;
+      saveFramingPref(next);
+      syncFramingControl();
     });
     $('anCompilationTitle').addEventListener('input', function () {
       updateFileNamePreview(readBrandingConfig());

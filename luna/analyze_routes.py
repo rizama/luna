@@ -54,6 +54,8 @@ class RenderSelectedRequest(BaseModel):
     render_mode: str = "individual"
     compilation_title: Optional[str] = None
     branding: Any = None
+    use_face_detect: bool = False
+    framing_mode: str = "auto"
 
 
 def _raise_http(exc: Exception) -> None:
@@ -376,6 +378,8 @@ async def api_analyze_render_selected(analysis_id: str, req: RenderSelectedReque
             render_mode=req.render_mode,
             compilation_title=req.compilation_title,
             branding=req.branding,
+            use_face_detect=req.use_face_detect,
+            framing_mode=req.framing_mode,
         )
     except Exception as exc:
         _raise_http(exc)
