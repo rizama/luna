@@ -1466,7 +1466,7 @@ def _transcribe_local_groq(
     """Transcribe via Groq's hosted Whisper Large v3 Turbo (fast, needs GROQ_API_KEY).
 
     on_status, if given, is called with short human-readable status strings
-    ("extracting_audio", "uploading") so the caller (e.g. the web app)
+    ("preparing_audio", "uploading") so the caller (e.g. the web app)
     can show progress without this module knowing anything about the caller UI.
     """
     from openai import OpenAI
@@ -1478,7 +1478,7 @@ def _transcribe_local_groq(
     if cancel_event is not None and cancel_event.is_set():
         raise RuntimeError("CANCELLED_BY_USER")
     if on_status:
-        on_status("extracting_audio")
+        on_status("preparing_audio")
 
     groq_model_name = groq_whisper_model()
     segments: List[Dict] = []
@@ -1662,7 +1662,7 @@ def _transcribe_local_elevenlabs(
     model_id = elevenlabs_stt_model()
 
     if on_status:
-        on_status("extracting_audio")
+        on_status("preparing_audio")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         audio_path = os.path.join(tmpdir, "audio.ogg")
@@ -2025,7 +2025,7 @@ def _transcribe_local_gemini(
         raise RuntimeError("CANCELLED_BY_USER")
 
     if on_status:
-        on_status("extracting_audio")
+        on_status("preparing_audio")
 
     with tempfile.TemporaryDirectory() as tmpdir:
         audio_path = os.path.join(tmpdir, "audio.mp3")

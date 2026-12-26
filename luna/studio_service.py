@@ -4513,18 +4513,8 @@ def _infer_aspect_ratio_label(width: int, height: int, crop_ratio: Optional[str]
     return f"{width}:{height}"
 
 
-_WORKSPACE_FOLDER_LOCKS_GUARD = threading.Lock()
-_WORKSPACE_FOLDER_LOCKS: Dict[str, threading.Lock] = {}
-
-
-def _get_workspace_folder_lock(folder: str) -> threading.Lock:
-    key = os.path.normcase(os.path.abspath(folder))
-    with _WORKSPACE_FOLDER_LOCKS_GUARD:
-        lock = _WORKSPACE_FOLDER_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _WORKSPACE_FOLDER_LOCKS[key] = lock
-        return lock
+def _get_workspace_folder_lock(folder: str) -> threading.RLock:
+    return vault_service.get_folder_lock(folder)
 
 
 def _append_workspace_file_record(

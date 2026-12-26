@@ -3,10 +3,10 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from luna import app as luna_app, ffmpeg_setup
-from luna.clipper import clipper, downloader, pipeline
+from luna.clipper import clipper, downloader, pipeline, transcriber
 
 
 def _make_video_mp4(path: str, duration: float = 2.0, width: int = 320, height: int = 180) -> None:
@@ -395,6 +395,147 @@ class TestAudioDownloadStageAndProgressSync(unittest.TestCase):
         self.assertEqual(job["step_progress"], 100.0)
         self.assertEqual(job["download_speed"], "")
 
+    def test_pipeline_emits_downloading_when_fast_mode_switches_to_workflow_full(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_src = os.path.join(tmp, "source.mp4")
+            fake_out = os.path.join(tmp, "short_01.mp4")
+            for p in (fake_src, fake_out):
+                with open(p, "wb") as f:
+                    f.write(b"ok")
+
+            fake_transcript = {
+                "language": "id",
+                "duration": 180.0,
+                "segments": [{"start": 10.0, "end": 40.0, "text": "short video"}],
+                "words": [],
+            }
+            stages = []
+
+            with (
+                patch.object(pipeline, "_extract_youtube_video_id", return_value="abcDEF12345"),
+                patch.object(pipeline, "_resolve_local_path", return_value=None),
+                patch.object(pipeline, "probe_youtube_metadata", return_value={"id": "abcDEF12345", "duration": 180.0, "heatmap": []}),
+                patch.object(pipeline, "download_youtube_local", return_value=fake_src) as mock_dl,
+                patch.object(pipeline, "transcribe_local", return_value=fake_transcript),
+                patch.object(pipeline, "get_highlights", return_value={"highlights": [{"start_time": 10.0, "end_time": 40.0, "score": 90, "title": "Moment"}]}),
+                patch.object(pipeline, "crop_highlights_local", return_value=[{"start_time": 10.0, "end_time": 40.0, "score": 90, "title": "Moment", "clip_url": fake_out}]),
+            ):
+                pipeline.generate_shorts(
+                    "https://youtu.be/abcDEF12345",
+                    num_clips=1,
+                    fast_mode=True,
+                    zero_api=True,
+                    on_status=stages.append,
+                    out_dir=tmp,
+                )
+
+            mock_dl.assert_called_once()
+            self.assertIn("workflow_full", stages)
+            self.assertIn("downloading", stages)
+            self.assertLess(stages.index("workflow_full"), stages.index("downloading"))
+
+    def test_worker_on_status_transitions_stage_details_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshots = []
+
+            def fake_generate_shorts(*_args, on_status=None, **_kwargs):
+                for st in ("workflow_full", "downloading", "preparing_audio", "uploading", "transcribing_groq"):
+                    on_status(st)
+                    j = luna_app.jobs[self.job_id]
+                    snapshots.append((st, j["stage"], j["stage_detail"], j["use_partial_flow"]))
+                return {"clips": [], "transcript": None, "summary": ""}
+
+            req = luna_app.ProcessRequest(
+                url="https://youtu.be/abcDEF12345",
+                action="type_yt_ai_clip",
+                workspace_name="StageSync",
+                fast_mode=True,
+                num_clips=1,
+            )
+            luna_app.jobs[self.job_id].update({
+                "use_partial_flow": True,
+                "logs": [],
+                "analysis_mode": "local",
+                "output_dir": tmp,
+            })
+
+            with (
+                patch.object(luna_app, "OUTPUT_DIR", tmp),
+                patch.object(luna_app, "generate_shorts", side_effect=fake_generate_shorts),
+                patch.object(luna_app, "_save_project_to_vault", return_value=[]),
+            ):
+                luna_app._worker_process(self.job_id, req)
+
+            by_emitted = {emitted: (stage, detail, use_partial) for emitted, stage, detail, use_partial in snapshots}
+            self.assertEqual(by_emitted["workflow_full"], ("downloading", "Downloading source video...", False))
+            self.assertEqual(by_emitted["downloading"], ("downloading", "Downloading source video...", False))
+            self.assertEqual(by_emitted["preparing_audio"], ("preparing_audio", "Preparing audio track with FFmpeg...", False))
+            self.assertEqual(by_emitted["uploading"], ("uploading", "Uploading audio for transcription...", False))
+            self.assertEqual(by_emitted["transcribing_groq"][0], "transcribing_groq")
+            self.assertIn("Transcribing audio with", by_emitted["transcribing_groq"][1])
+
+    def test_cloud_transcribers_emit_preparing_audio_instead_of_extracting_audio(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            media_path = os.path.join(tmp, "source.mp4")
+            with open(media_path, "wb") as f:
+                f.write(b"fake")
+
+            def fake_extract(_src, dst):
+                with open(dst, "wb") as out:
+                    out.write(b"ogg")
+
+            # Groq
+            groq_stages = []
+            groq_resp = MagicMock(duration=10.0, segments=[{"start": 0.0, "end": 2.0, "text": "hi"}], words=[])
+            groq_client = MagicMock()
+            groq_client.audio.transcriptions.create.return_value = groq_resp
+            with (
+                patch("luna.clipper.config.require_groq_key", return_value="gsk_test"),
+                patch.object(transcriber, "_extract_compressed_audio", side_effect=fake_extract),
+                patch("openai.OpenAI", return_value=groq_client),
+            ):
+                transcriber._transcribe_local_groq(media_path, on_status=groq_stages.append)
+            self.assertIn("preparing_audio", groq_stages)
+            self.assertNotIn("extracting_audio", groq_stages)
+            self.assertIn("uploading", groq_stages)
+
+            # ElevenLabs
+            el_stages = []
+            el_resp = MagicMock(status_code=200)
+            el_resp.json.return_value = {"text": "hi", "words": [{"text": "hi", "start": 0.0, "end": 0.5, "type": "word"}]}
+            with (
+                patch("luna.clipper.config.require_elevenlabs_key", return_value="el_test"),
+                patch.object(transcriber, "_extract_compressed_audio", side_effect=fake_extract),
+                patch("requests.post", return_value=el_resp),
+            ):
+                transcriber._transcribe_local_elevenlabs(media_path, on_status=el_stages.append)
+            self.assertIn("preparing_audio", el_stages)
+            self.assertNotIn("extracting_audio", el_stages)
+            self.assertIn("uploading", el_stages)
+
+            # Gemini
+            gem_stages = []
+            uploaded = MagicMock(name="files/demo", state=MagicMock(name="ACTIVE"))
+            uploaded.state.name = "ACTIVE"
+            gem_client = MagicMock()
+            gem_client.files.upload.return_value = uploaded
+            gem_resp = MagicMock(text='{"duration": 10.0, "segments": [{"start": 0.0, "end": 2.0, "text": "hi"}]}')
+            def fake_run_ff(cmd):
+                with open(cmd[-1], "wb") as out:
+                    out.write(b"mp3")
+            with (
+                patch.object(transcriber, "require_gemini_key", return_value="gem_test"),
+                patch.object(transcriber, "_run_ffmpeg", side_effect=fake_run_ff),
+                patch.object(transcriber, "_split_audio_chunks", return_value=[]),
+                patch("luna.clipper.llm.build_gemini_client", return_value=gem_client),
+                patch("luna.clipper.llm.gemini_generate_with_fallback", return_value=gem_resp),
+            ):
+                transcriber._transcribe_local_gemini(media_path, on_status=gem_stages.append)
+            self.assertIn("preparing_audio", gem_stages)
+            self.assertNotIn("extracting_audio", gem_stages)
+            self.assertIn("uploading", gem_stages)
+            self.assertIn("transcribing_gemini", gem_stages)
+
     def test_js_stage_sync_contracts_for_audio_download(self):
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
         js_path = os.path.join(root, "luna", "assets", "ui", "app.js")
@@ -406,6 +547,10 @@ class TestAudioDownloadStageAndProgressSync(unittest.TestCase):
             "Downloading audio...",
             "Audio Analysis",
             "Downloading Audio",
+            "preparing_audio",
+            "Preparing Audio",
+            "Uploading Audio",
+            "Checking captions...",
         ):
             self.assertIn(token, js)
         # Ensure syntax of app.js is valid when node is available

@@ -265,6 +265,72 @@ class TestVaultProjects(unittest.TestCase):
         self.assertEqual(len(projects), 1)
         self.assertEqual(len(projects[0]["files"]), 2)
 
+    def test_concurrent_merge_into_existing_workspace_preserves_all_files(self):
+        """Concurrent _save_project_to_vault merges must not lose files in meta.json."""
+        import json
+        import threading
+        import time
+        from unittest.mock import patch
+        from luna import vault_service
+        from luna.app import _save_project_to_vault
+
+        seed_src = os.path.join(self.test_dir, "seed.mp4")
+        with open(seed_src, "wb") as f:
+            f.write(b"seed")
+
+        seeded = _save_project_to_vault(
+            workspace_name="Concurrent Merge WS",
+            action="type_yt_video",
+            platform="youtube",
+            source_title="Seed Video",
+            files_to_save=[{"file_path": seed_src, "title": "Seed", "type": "video"}],
+        )
+        self.assertIsNotNone(seeded)
+        meta_path = os.path.join(seeded["folder_path"], vault_service.INDEX_FILE_NAME)
+
+        sources = []
+        for idx in range(4):
+            src = os.path.join(self.test_dir, f"vid_{idx}.mp4")
+            with open(src, "wb") as f:
+                f.write(f"video data {idx}".encode("utf-8"))
+            sources.append(src)
+
+        orig_write = vault_service._atomic_write_json
+        errors = []
+
+        def slow_write(path, data):
+            time.sleep(0.015)
+            orig_write(path, data)
+
+        def merge_worker(idx, src_path):
+            try:
+                _save_project_to_vault(
+                    workspace_name="Concurrent Merge WS",
+                    action="type_yt_video",
+                    platform="youtube",
+                    source_title=f"Video {idx}",
+                    files_to_save=[{"file_path": src_path, "title": f"Video {idx}", "type": "video"}],
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch.object(vault_service, "_atomic_write_json", side_effect=slow_write):
+            threads = [
+                threading.Thread(target=merge_worker, args=(i, src))
+                for i, src in enumerate(sources)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+
+        self.assertEqual(errors, [])
+        with open(meta_path, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(len(saved), 1)
+        filenames = {entry["filename"] for entry in saved[0]["files"]}
+        self.assertEqual(filenames, {"seed.mp4", *(f"vid_{i}.mp4" for i in range(4))})
+
     def test_rejects_cross_type_workspace_merge_and_ai_clipper_existing(self):
         """Both /api/process and _save_project_to_vault must block cross-type merges and AI Clipper reuse."""
         from luna.app import _save_project_to_vault

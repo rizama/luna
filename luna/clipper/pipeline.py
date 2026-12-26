@@ -292,9 +292,10 @@ def generate_shorts(
             use_partial_flow = False
             if on_status:
                 on_status("workflow_full")
-                on_status("downloading")
 
     if not use_partial_flow:
+        if on_status:
+            on_status("downloading")
         source_path = download_youtube_local(
             youtube_url, fmt=source_download_fmt, out_dir=out_dir, progress_hook=progress_hook
         )

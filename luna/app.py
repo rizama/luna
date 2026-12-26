@@ -127,6 +127,7 @@ from .storage_manager import (
     sanitize_name,
 )
 from .vault_service import (
+    get_folder_lock as get_vault_folder_lock,
     save_media_metadata,
     save_project_metadata,
     list_vault_items,
@@ -2333,88 +2334,89 @@ def _save_project_to_vault(
                 pass
 
         # Check existing meta.json in target directory to merge
-        existing_meta_path = os.path.join(target_vault_dir, "meta.json")
-        existing_record = None
-        if os.path.exists(existing_meta_path):
-            try:
-                with open(existing_meta_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    if isinstance(data, list):
-                        records = [d for d in data if isinstance(d, dict)]
-                        existing_record = next(
-                            (r for r in records if isinstance(r.get("files"), list)),
-                            records[0] if records else None,
-                        )
-                    elif isinstance(data, dict):
-                        existing_record = data
-            except Exception:
-                existing_record = None
+        with get_vault_folder_lock(target_vault_dir):
+            existing_meta_path = os.path.join(target_vault_dir, "meta.json")
+            existing_record = None
+            if os.path.exists(existing_meta_path):
+                try:
+                    with open(existing_meta_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                        if isinstance(data, list):
+                            records = [d for d in data if isinstance(d, dict)]
+                            existing_record = next(
+                                (r for r in records if isinstance(r.get("files"), list)),
+                                records[0] if records else None,
+                            )
+                        elif isinstance(data, dict):
+                            existing_record = data
+                except Exception:
+                    existing_record = None
 
-        if existing_record:
-            combined_files = [f for f in existing_record.get("files", []) if isinstance(f, dict)]
-            index_by_name = {
-                f.get("filename"): idx for idx, f in enumerate(combined_files) if f.get("filename")
-            }
-            for sf in saved_files:
-                idx = index_by_name.get(sf.get("filename"))
-                if idx is None:
-                    combined_files.append(sf)
-                    index_by_name[sf.get("filename")] = len(combined_files) - 1
-                else:
-                    # Same file written again: refresh its metadata instead of keeping stale values.
-                    combined_files[idx] = sf
-            existing_record["files"] = combined_files
-            existing_record["updated_at"] = time.time()
-            if ws_name:
-                existing_record["workspace_name"] = ws_name
-            if not existing_record.get("source_title") and source_title:
-                existing_record["source_title"] = source_title
-            if source_url:
-                existing_record["source_url"] = source_url
-            if channel:
-                existing_record["channel"] = channel
-            if transcribe_provider:
-                existing_record["transcribe_provider"] = transcribe_provider
-            if aspect_ratio:
-                existing_record["aspect_ratio"] = aspect_ratio
-            if scoring_mode:
-                existing_record["scoring_mode"] = scoring_mode
-            if download_mode:
-                existing_record["download_mode"] = download_mode
-            if framing_mode:
-                existing_record["framing_mode"] = framing_mode
-            if hook_5s is not None:
-                existing_record["hook_5s"] = bool(hook_5s)
-            if burn_captions is not None:
-                existing_record["burn_captions"] = bool(burn_captions)
-            project_record = existing_record
-        else:
-            project_record = {
-                "project_id": (matched_proj.get("project_id") if matched_proj else None) or f"proj_{uuid.uuid4().hex[:8]}",
-                "workspace_name": ws_name,
-                "platform": platform,
-                "action": action,
-                "source_title": source_title or ws_name,
-                "source_url": source_url,
-                "channel": channel,
-                "transcribe_provider": transcribe_provider,
-                "aspect_ratio": aspect_ratio or "9:16",
-                "created_at": time.time(),
-                "folder_path": os.path.abspath(target_vault_dir),
-                "files": saved_files,
-            }
-            if scoring_mode:
-                project_record["scoring_mode"] = scoring_mode
-            if download_mode:
-                project_record["download_mode"] = download_mode
-            if framing_mode:
-                project_record["framing_mode"] = framing_mode
-            if hook_5s is not None:
-                project_record["hook_5s"] = bool(hook_5s)
-            if burn_captions is not None:
-                project_record["burn_captions"] = bool(burn_captions)
+            if existing_record:
+                combined_files = [f for f in existing_record.get("files", []) if isinstance(f, dict)]
+                index_by_name = {
+                    f.get("filename"): idx for idx, f in enumerate(combined_files) if f.get("filename")
+                }
+                for sf in saved_files:
+                    idx = index_by_name.get(sf.get("filename"))
+                    if idx is None:
+                        combined_files.append(sf)
+                        index_by_name[sf.get("filename")] = len(combined_files) - 1
+                    else:
+                        # Same file written again: refresh its metadata instead of keeping stale values.
+                        combined_files[idx] = sf
+                existing_record["files"] = combined_files
+                existing_record["updated_at"] = time.time()
+                if ws_name:
+                    existing_record["workspace_name"] = ws_name
+                if not existing_record.get("source_title") and source_title:
+                    existing_record["source_title"] = source_title
+                if source_url:
+                    existing_record["source_url"] = source_url
+                if channel:
+                    existing_record["channel"] = channel
+                if transcribe_provider:
+                    existing_record["transcribe_provider"] = transcribe_provider
+                if aspect_ratio:
+                    existing_record["aspect_ratio"] = aspect_ratio
+                if scoring_mode:
+                    existing_record["scoring_mode"] = scoring_mode
+                if download_mode:
+                    existing_record["download_mode"] = download_mode
+                if framing_mode:
+                    existing_record["framing_mode"] = framing_mode
+                if hook_5s is not None:
+                    existing_record["hook_5s"] = bool(hook_5s)
+                if burn_captions is not None:
+                    existing_record["burn_captions"] = bool(burn_captions)
+                project_record = existing_record
+            else:
+                project_record = {
+                    "project_id": (matched_proj.get("project_id") if matched_proj else None) or f"proj_{uuid.uuid4().hex[:8]}",
+                    "workspace_name": ws_name,
+                    "platform": platform,
+                    "action": action,
+                    "source_title": source_title or ws_name,
+                    "source_url": source_url,
+                    "channel": channel,
+                    "transcribe_provider": transcribe_provider,
+                    "aspect_ratio": aspect_ratio or "9:16",
+                    "created_at": time.time(),
+                    "folder_path": os.path.abspath(target_vault_dir),
+                    "files": saved_files,
+                }
+                if scoring_mode:
+                    project_record["scoring_mode"] = scoring_mode
+                if download_mode:
+                    project_record["download_mode"] = download_mode
+                if framing_mode:
+                    project_record["framing_mode"] = framing_mode
+                if hook_5s is not None:
+                    project_record["hook_5s"] = bool(hook_5s)
+                if burn_captions is not None:
+                    project_record["burn_captions"] = bool(burn_captions)
 
-        save_project_metadata(target_vault_dir, project_record)
+            save_project_metadata(target_vault_dir, project_record)
         return {**project_record, "_saved_files": saved_files}
     except Exception as e:
         print(f"[Vault Project Save Error] {e}", flush=True)
@@ -2528,6 +2530,8 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     return
                 if stage == "workflow_full":
                     jobs[job_id]["use_partial_flow"] = False
+                    if jobs[job_id].get("stage") in ("queued", "downloading"):
+                        jobs[job_id]["stage_detail"] = "Downloading source video..."
                     return
                 jobs[job_id]["stage"] = stage
                 jobs[job_id]["updated_at"] = time.time()
@@ -2587,18 +2591,30 @@ def _worker_process(job_id: str, req: ProcessRequest):
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = "Downloading audio for transcription..."
+                elif stage == "preparing_audio":
+                    _set_progress(38.0)
+                    jobs[job_id]["step_progress"] = 0.0
+                    jobs[job_id]["download_speed"] = ""
+                    jobs[job_id]["download_eta"] = ""
+                    jobs[job_id]["stage_detail"] = "Preparing audio track with FFmpeg..."
                 elif stage == "downloading_audio_signals":
                     _set_progress(52.0)
                     jobs[job_id]["step_progress"] = 0.0
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
                     jobs[job_id]["stage_detail"] = "Downloading audio for energy analysis..."
-                elif stage in ("transcribing", "uploading"):
-                    _set_progress(35.0)
+                elif stage == "uploading":
+                    _set_progress(39.0)
                     jobs[job_id]["step_progress"] = 0.0
                     jobs[job_id]["download_speed"] = ""
                     jobs[job_id]["download_eta"] = ""
-                    jobs[job_id]["stage_detail"] = "Extracting and transcribing audio..."
+                    jobs[job_id]["stage_detail"] = "Uploading audio for transcription..."
+                elif stage == "transcribing":
+                    _set_progress(40.0)
+                    jobs[job_id]["step_progress"] = 0.0
+                    jobs[job_id]["download_speed"] = ""
+                    jobs[job_id]["download_eta"] = ""
+                    jobs[job_id]["stage_detail"] = "Transcribing audio..."
                 elif stage == "reading_stream_signals":
                     _set_progress(65.0)
                     jobs[job_id]["download_speed"] = ""

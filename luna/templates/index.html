@@ -989,9 +989,17 @@
 
             <!-- Workspace Title + Info Meta -->
             <div class="space-y-1.5 min-w-0">
-              <h2 class="text-lg sm:text-xl font-bold font-sans text-white tracking-tight leading-snug" id="projectDetailPageTitle">
-                Workspace
-              </h2>
+              <div class="inline-flex items-center gap-2 max-w-full min-w-0 group/ws-title">
+                <h2 class="text-lg sm:text-xl font-bold font-sans text-white tracking-tight leading-snug" id="projectDetailPageTitle">
+                  Workspace
+                </h2>
+                <button type="button" id="btnInlineRenameWorkspace" class="luna-inline-rename-btn hidden" aria-label="Rename workspace" title="Rename workspace">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 20h9"></path>
+                    <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                  </svg>
+                </button>
+              </div>
 
               <div class="flex items-center gap-2 text-xs font-sans text-zinc-400 flex-wrap">
                 <span id="projectDetailFileCount" class="text-zinc-200 font-medium tabular-nums">0 Media Files</span>
@@ -1075,6 +1083,12 @@
                 <div class="flex items-center gap-2 min-w-0">
                   <h2 class="text-sm sm:text-base font-bold text-white tracking-tight truncate drop-shadow-sm"
                     id="clipperWorkspaceTitle">Workspace</h2>
+                  <button type="button" id="btnInlineRenameClipperWorkspace" class="luna-inline-rename-btn hidden" aria-label="Rename workspace" title="Rename workspace">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 20h9"></path>
+                      <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                    </svg>
+                  </button>
                 </div>
               </div>
               <div class="pointer-events-auto flex items-center gap-2 shrink-0">
@@ -1393,7 +1407,7 @@
                 <span class="block mt-0.5 text-[11px] text-zinc-400">Short-Form Polish</span>
               </td>
               <td class="py-4 px-4 align-top text-zinc-300">AI Short Clips</td>
-              <td class="py-4 pl-4 pr-0 align-top text-zinc-400">6 subtitle styles (Selene, Amber Karaoke, Crisp Clean, Pill Box, Condensed Impact, Word Focus), Check Frame real FFmpeg preview, subtitle translation, background music slice picker, Multi-Ratio batch export, and non-destructive MP4 export.</td>
+              <td class="py-4 pl-4 pr-0 align-top text-zinc-400">4 subtitle styles (Selene Classic, Amber Karaoke, Crisp Clean, Word Focus), Check Frame real FFmpeg preview, subtitle translation, background music slice picker, Multi-Ratio batch export, and non-destructive MP4 export.</td>
             </tr>
           </tbody>
         </table>

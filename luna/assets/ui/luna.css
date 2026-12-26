@@ -6159,15 +6159,15 @@ html[data-theme="light"] body {
   color: #171717 !important;
 }
 
-/* Light canvas: keep blocked/selected text readable instead of white-on-white */
 html[data-theme="light"] ::selection {
-  background-color: rgba(23, 23, 23, 0.16);
-  color: #171717;
+  background-color: rgba(23, 23, 23, 0.18) !important;
+  color: #171717 !important;
 }
 
-html[data-theme="light"] ::-moz-selection {
-  background-color: rgba(23, 23, 23, 0.16);
-  color: #171717;
+html[data-theme="light"] input::selection,
+html[data-theme="light"] textarea::selection {
+  background-color: rgba(23, 23, 23, 0.2) !important;
+  color: #171717 !important;
 }
 
 html[data-theme="light"] #studioBackgroundContainer,
@@ -7767,4 +7767,86 @@ html[data-theme="light"] :is(input, textarea, select):-webkit-autofill:active {
   box-shadow: 0 0 0 1000px transparent inset !important;
   -webkit-box-shadow: 0 0 0 1000px transparent inset !important;
   background-color: transparent !important;
+}
+
+/* Inline rename controls (pure neutral monochrome, Dark + Light) */
+.luna-inline-rename-editable {
+  border-radius: 6px;
+  cursor: text;
+  transition: background-color 140ms ease;
+}
+
+.luna-inline-rename-editable:hover {
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.luna-inline-rename-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: #a3a3a3;
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.luna-inline-rename-btn:hover {
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.luna-inline-rename-btn:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.45);
+  outline-offset: 2px;
+}
+
+.luna-inline-rename-input {
+  background-color: #141414;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  color: #ffffff;
+  padding: 2px 8px;
+  min-width: 140px;
+  max-width: 100%;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.luna-inline-rename-input:focus {
+  border-color: rgba(255, 255, 255, 0.48);
+  outline: 2px solid rgba(255, 255, 255, 0.16);
+  outline-offset: 1px;
+}
+
+html[data-theme="light"] .luna-inline-rename-editable:hover {
+  background-color: rgba(0, 0, 0, 0.05);
+}
+
+html[data-theme="light"] .luna-inline-rename-btn {
+  color: #525252;
+}
+
+html[data-theme="light"] .luna-inline-rename-btn:hover {
+  color: #171717;
+  background-color: rgba(0, 0, 0, 0.07);
+}
+
+html[data-theme="light"] .luna-inline-rename-btn:focus-visible {
+  outline-color: rgba(23, 23, 23, 0.55);
+}
+
+html[data-theme="light"] .luna-inline-rename-input {
+  background-color: #ffffff;
+  border-color: rgba(0, 0, 0, 0.25);
+  color: #171717;
+}
+
+html[data-theme="light"] .luna-inline-rename-input:focus {
+  border-color: rgba(0, 0, 0, 0.48);
+  outline-color: rgba(0, 0, 0, 0.12);
 }

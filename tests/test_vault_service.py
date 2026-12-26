@@ -351,6 +351,202 @@ class TestVaultService(unittest.TestCase):
         self.assertEqual(persisted["filename"], "clip_01.mp4")
         self.assertEqual(vault_service.rename_vault_item("clip_1", "   ", title_only=True)["status"], "invalid")
 
+    def test_concurrent_save_project_metadata_preserves_all_projects(self):
+        import threading
+        import time
+
+        ws_dir = os.path.join(self.test_dir, "01-AI-Short-Clips")
+        vault_service.save_project_metadata(ws_dir, {"project_id": "proj_seed", "workspace_name": "Seed"})
+
+        orig_write = vault_service._atomic_write_json
+        counter_lock = threading.Lock()
+        active_writers = 0
+        max_active = 0
+        errors = []
+
+        def tracked_write(path, data):
+            nonlocal active_writers, max_active
+            with counter_lock:
+                active_writers += 1
+                if active_writers > max_active:
+                    max_active = active_writers
+            try:
+                time.sleep(0.015)
+                orig_write(path, data)
+            finally:
+                with counter_lock:
+                    active_writers -= 1
+
+        def worker(idx):
+            try:
+                vault_service.save_project_metadata(
+                    ws_dir, {"project_id": f"proj_{idx}", "workspace_name": f"WS {idx}"}
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch.object(vault_service, "_atomic_write_json", side_effect=tracked_write):
+            threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(max_active, 1)
+        with open(os.path.join(ws_dir, vault_service.INDEX_FILE_NAME), "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        saved_ids = {entry["project_id"] for entry in saved}
+        expected_ids = {"proj_seed", *(f"proj_{i}" for i in range(6))}
+        self.assertEqual(saved_ids, expected_ids)
+
+    def test_concurrent_save_media_and_rename_item_preserves_both(self):
+        import threading
+        import time
+
+        ws_dir = os.path.join(self.test_dir, "02-YouTube-Full")
+        os.makedirs(ws_dir, exist_ok=True)
+        existing_file = os.path.join(ws_dir, "existing.mp4")
+        with open(existing_file, "wb") as f:
+            f.write(b"video bytes")
+
+        vault_service.save_media_metadata(
+            ws_dir,
+            {
+                "id": "item_existing",
+                "title": "Original Title",
+                "filename": "existing.mp4",
+                "file_path": existing_file,
+                "url": "/media-vault/02-YouTube-Full/existing.mp4",
+            },
+        )
+
+        orig_write = vault_service._atomic_write_json
+        errors = []
+
+        def slow_write(path, data):
+            time.sleep(0.015)
+            orig_write(path, data)
+
+        def do_rename():
+            try:
+                res = vault_service.rename_vault_item("item_existing", "Renamed Title", title_only=True)
+                self.assertEqual(res["status"], "renamed")
+            except Exception as exc:
+                errors.append(exc)
+
+        def do_save(idx):
+            try:
+                vault_service.save_media_metadata(
+                    ws_dir,
+                    {
+                        "id": f"item_new_{idx}",
+                        "title": f"New {idx}",
+                        "filename": f"new_{idx}.mp4",
+                        "file_path": os.path.join(ws_dir, f"new_{idx}.mp4"),
+                    },
+                )
+            except Exception as exc:
+                errors.append(exc)
+
+        with patch.object(vault_service, "_atomic_write_json", side_effect=slow_write):
+            threads = [threading.Thread(target=do_rename)]
+            threads.extend(threading.Thread(target=do_save, args=(i,)) for i in range(4))
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+
+        self.assertEqual(errors, [])
+        with open(os.path.join(ws_dir, vault_service.INDEX_FILE_NAME), "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        by_id = {entry["id"]: entry for entry in saved}
+        self.assertEqual(set(by_id.keys()), {"item_existing", *(f"item_new_{i}" for i in range(4))})
+        self.assertEqual(by_id["item_existing"]["title"], "Renamed Title")
+
+    def test_studio_and_vault_share_reentrant_folder_lock(self):
+        import threading
+        import time
+        from luna import studio_service
+
+        ws_dir = os.path.join(self.test_dir, "01-AI-Clipper", "Shared_Lock_WS")
+        os.makedirs(ws_dir, exist_ok=True)
+        self.assertIs(
+            studio_service._get_workspace_folder_lock(ws_dir),
+            vault_service.get_folder_lock(os.path.join(ws_dir, ".")),
+        )
+
+        # Fallback path: meta.json missing, so _append_workspace_file_record calls
+        # vault_service.save_project_metadata while already holding the folder lock.
+        fallback_proj = {
+            "project_id": "proj_fallback",
+            "workspace_name": "Fallback WS",
+            "folder_path": ws_dir,
+            "files": [],
+        }
+        fallback_errors = []
+
+        def run_fallback():
+            try:
+                studio_service._append_workspace_file_record(
+                    ws_dir,
+                    "proj_fallback",
+                    fallback_proj,
+                    {"id": "f_fb", "filename": "edited_fb.mp4"},
+                )
+            except Exception as exc:
+                fallback_errors.append(exc)
+
+        fb_thread = threading.Thread(target=run_fallback)
+        fb_thread.start()
+        fb_thread.join(timeout=5)
+        self.assertFalse(fb_thread.is_alive(), "Reentrant fallback path deadlocked")
+        self.assertEqual(fallback_errors, [])
+
+        with open(os.path.join(ws_dir, vault_service.INDEX_FILE_NAME), "r", encoding="utf-8") as f:
+            fb_saved = json.load(f)
+        self.assertEqual([f["id"] for f in fb_saved[0]["files"]], ["f_fb"])
+
+        # Concurrent rename_vault_project + _append_workspace_file_record must preserve both updates.
+        orig_write = vault_service._atomic_write_json
+        race_errors = []
+
+        def slow_write(path, data):
+            time.sleep(0.015)
+            orig_write(path, data)
+
+        def do_append():
+            try:
+                studio_service._append_workspace_file_record(
+                    ws_dir,
+                    "proj_fallback",
+                    fallback_proj,
+                    {"id": "f_edited", "filename": "edited_2.mp4"},
+                )
+            except Exception as exc:
+                race_errors.append(exc)
+
+        def do_rename():
+            try:
+                self.assertTrue(vault_service.rename_vault_project("proj_fallback", "Renamed WS"))
+            except Exception as exc:
+                race_errors.append(exc)
+
+        with patch.object(vault_service, "_atomic_write_json", side_effect=slow_write):
+            t1 = threading.Thread(target=do_append)
+            t2 = threading.Thread(target=do_rename)
+            t1.start()
+            t2.start()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
+
+        self.assertEqual(race_errors, [])
+        with open(os.path.join(ws_dir, vault_service.INDEX_FILE_NAME), "r", encoding="utf-8") as f:
+            final_saved = json.load(f)
+        proj = final_saved[0]
+        self.assertEqual(proj["workspace_name"], "Renamed WS")
+        self.assertEqual({f["id"] for f in proj["files"]}, {"f_fb", "f_edited"})
+
 
 if __name__ == "__main__":
     unittest.main()

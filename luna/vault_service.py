@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import time
 from typing import Any, Dict, List, Optional
 
@@ -18,6 +19,20 @@ import uuid
 from . import storage_manager
 
 INDEX_FILE_NAME = "meta.json"
+
+_FOLDER_LOCKS_GUARD = threading.Lock()
+_FOLDER_LOCKS: Dict[str, threading.RLock] = {}
+
+
+def get_folder_lock(folder: str) -> threading.RLock:
+    """Return a reentrant lock serializing meta.json mutations for a folder."""
+    key = os.path.normcase(os.path.realpath(os.path.abspath(folder)))
+    with _FOLDER_LOCKS_GUARD:
+        lock = _FOLDER_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _FOLDER_LOCKS[key] = lock
+        return lock
 
 
 def _atomic_write_json(path: str, data: Any) -> None:
@@ -95,39 +110,39 @@ def save_project_metadata(target_dir: str, project_data: Dict[str, Any]) -> Dict
     """
     if not os.path.isabs(target_dir):
         target_dir = os.path.join(storage_manager.get_storage_root(), target_dir)
-    os.makedirs(target_dir, exist_ok=True)
-
     if not project_data.get("created_at"):
         project_data["created_at"] = time.time()
     if not project_data.get("project_id"):
         project_data["project_id"] = f"proj_{uuid.uuid4().hex[:8]}"
 
-    meta_path = os.path.join(target_dir, INDEX_FILE_NAME)
-    current_entries: List[Dict[str, Any]] = []
+    with get_folder_lock(target_dir):
+        os.makedirs(target_dir, exist_ok=True)
+        meta_path = os.path.join(target_dir, INDEX_FILE_NAME)
+        current_entries: List[Dict[str, Any]] = []
 
-    if os.path.exists(meta_path):
-        try:
-            with open(meta_path, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-                if isinstance(loaded, list):
-                    current_entries = [it for it in loaded if isinstance(it, dict)]
-                elif isinstance(loaded, dict):
-                    current_entries = [loaded]
-        except Exception:
-            current_entries = []
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                    if isinstance(loaded, list):
+                        current_entries = [it for it in loaded if isinstance(it, dict)]
+                    elif isinstance(loaded, dict):
+                        current_entries = [loaded]
+            except Exception:
+                current_entries = []
 
-    proj_id = project_data.get("project_id")
-    updated = False
-    for idx, existing in enumerate(current_entries):
-        if proj_id and existing.get("project_id") == proj_id:
-            current_entries[idx] = project_data
-            updated = True
-            break
+        proj_id = project_data.get("project_id")
+        updated = False
+        for idx, existing in enumerate(current_entries):
+            if proj_id and existing.get("project_id") == proj_id:
+                current_entries[idx] = project_data
+                updated = True
+                break
 
-    if not updated:
-        current_entries.append(project_data)
+        if not updated:
+            current_entries.append(project_data)
 
-    _atomic_write_json(meta_path, current_entries)
+        _atomic_write_json(meta_path, current_entries)
 
     return project_data
 
@@ -203,42 +218,43 @@ def rename_vault_project(project_id: str, new_name: str) -> bool:
     # Pass 1: Exact match by project_id
     for current_dir, _, files in os.walk(root):
         if INDEX_FILE_NAME in files:
-            meta_path = os.path.join(current_dir, INDEX_FILE_NAME)
-            try:
-                with open(meta_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except Exception:
-                continue
-
-            entries = data if isinstance(data, list) else [data]
-            modified = False
-            for entry in entries:
-                if isinstance(entry, dict) and entry.get("project_id") == project_id:
-                    entry["workspace_name"] = clean_name
-                    modified = True
-                    break
-
-            if modified:
+            with get_folder_lock(current_dir):
+                meta_path = os.path.join(current_dir, INDEX_FILE_NAME)
                 try:
-                    _atomic_write_json(meta_path, entries)
-                    return True
+                    with open(meta_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
                 except Exception:
-                    pass
+                    continue
+
+                entries = data if isinstance(data, list) else [data]
+                modified = False
+                for entry in entries:
+                    if isinstance(entry, dict) and entry.get("project_id") == project_id:
+                        entry["workspace_name"] = clean_name
+                        modified = True
+                        break
+
+                if modified:
+                    try:
+                        _atomic_write_json(meta_path, entries)
+                        return True
+                    except Exception:
+                        pass
 
     # Pass 2: Fallback for legacy virtual project IDs (e.g. proj_leg_995082 or folder match)
     for current_dir, _, files in os.walk(root):
         if INDEX_FILE_NAME in files:
-            meta_path = os.path.join(current_dir, INDEX_FILE_NAME)
-            try:
-                with open(meta_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-            except Exception:
+            if project_id != _generate_folder_project_id(current_dir):
                 continue
+            with get_folder_lock(current_dir):
+                meta_path = os.path.join(current_dir, INDEX_FILE_NAME)
+                try:
+                    with open(meta_path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                except Exception:
+                    continue
 
-            entries = data if isinstance(data, list) else [data]
-            matches_legacy = project_id == _generate_folder_project_id(current_dir)
-
-            if matches_legacy:
+                entries = data if isinstance(data, list) else [data]
                 updated = False
                 for entry in entries:
                     if isinstance(entry, dict) and (entry.get("project_id") or "files" in entry):
@@ -307,102 +323,103 @@ def delete_vault_project(project_id: str) -> str:
     for current_dir, _, files in os.walk(root):
         if INDEX_FILE_NAME not in files:
             continue
-        meta_path = os.path.join(current_dir, INDEX_FILE_NAME)
-        try:
-            with open(meta_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception:
-            continue
+        with get_folder_lock(current_dir):
+            meta_path = os.path.join(current_dir, INDEX_FILE_NAME)
+            try:
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception:
+                continue
 
-        entries = data if isinstance(data, list) else [data]
-        target_proj = None
-        remaining_entries = []
-
-        for entry in entries:
-            if isinstance(entry, dict) and entry.get("project_id") == project_id:
-                target_proj = entry
-            else:
-                remaining_entries.append(entry)
-
-        # Legacy folder project (no project_id stored on disk).
-        if target_proj is None and project_id == _generate_folder_project_id(current_dir):
-            target_proj = {
-                "project_id": project_id,
-                "workspace_name": os.path.basename(current_dir),
-                "folder_path": current_dir,
-                "files": [e for e in entries if isinstance(e, dict)],
-            }
+            entries = data if isinstance(data, list) else [data]
+            target_proj = None
             remaining_entries = []
 
-        if target_proj is None:
-            continue
-
-        if os.path.abspath(current_dir) in category_roots:
-            return "not_found"
-
-        locked = False
-        for f in target_proj.get("files", []):
-            if not isinstance(f, dict):
-                continue
-            fp = f.get("file_path")
-            if not fp or not _is_inside_storage(fp, root):
-                # Fall back to the migrated filename in current_dir if file_path still points at an old root.
-                fname = f.get("filename")
-                if (
-                    isinstance(fname, str)
-                    and fname.strip()
-                    and os.path.abspath(current_dir) not in category_roots
-                ):
-                    candidate = os.path.join(current_dir, os.path.basename(fname.strip()))
-                    fp = candidate if _is_inside_storage(candidate, root) else None
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("project_id") == project_id:
+                    target_proj = entry
                 else:
-                    fp = None
-                if not fp:
+                    remaining_entries.append(entry)
+
+            # Legacy folder project (no project_id stored on disk).
+            if target_proj is None and project_id == _generate_folder_project_id(current_dir):
+                target_proj = {
+                    "project_id": project_id,
+                    "workspace_name": os.path.basename(current_dir),
+                    "folder_path": current_dir,
+                    "files": [e for e in entries if isinstance(e, dict)],
+                }
+                remaining_entries = []
+
+            if target_proj is None:
+                continue
+
+            if os.path.abspath(current_dir) in category_roots:
+                return "not_found"
+
+            locked = False
+            for f in target_proj.get("files", []):
+                if not isinstance(f, dict):
                     continue
-            # Only ever unlink regular files; a metadata path must not rmtree a tree.
-            if os.path.isfile(fp) and not _safe_remove_path(fp):
-                locked = True
+                fp = f.get("file_path")
+                if not fp or not _is_inside_storage(fp, root):
+                    # Fall back to the migrated filename in current_dir if file_path still points at an old root.
+                    fname = f.get("filename")
+                    if (
+                        isinstance(fname, str)
+                        and fname.strip()
+                        and os.path.abspath(current_dir) not in category_roots
+                    ):
+                        candidate = os.path.join(current_dir, os.path.basename(fname.strip()))
+                        fp = candidate if _is_inside_storage(candidate, root) else None
+                    else:
+                        fp = None
+                    if not fp:
+                        continue
+                # Only ever unlink regular files; a metadata path must not rmtree a tree.
+                if os.path.isfile(fp) and not _safe_remove_path(fp):
+                    locked = True
 
-        if locked:
-            return "locked"
-
-        proj_folder = target_proj.get("folder_path")
-        if (
-            isinstance(proj_folder, str)
-            and proj_folder
-            and not _is_inside_storage(proj_folder, root)
-            and os.path.basename(os.path.normpath(proj_folder)) == os.path.basename(current_dir)
-            and _is_inside_storage(current_dir, root)
-            and os.path.abspath(current_dir) not in category_roots
-        ):
-            proj_folder = current_dir
-        if (
-            proj_folder
-            and _is_inside_storage(proj_folder, root)
-            and os.path.abspath(proj_folder) == os.path.abspath(current_dir)
-            and os.path.abspath(proj_folder) not in category_roots
-            and not remaining_entries
-        ):
-            # Nothing else is recorded in this folder, so it belongs to the project.
-            if not _safe_remove_path(proj_folder):
+            if locked:
                 return "locked"
+
+            proj_folder = target_proj.get("folder_path")
+            if (
+                isinstance(proj_folder, str)
+                and proj_folder
+                and not _is_inside_storage(proj_folder, root)
+                and os.path.basename(os.path.normpath(proj_folder)) == os.path.basename(current_dir)
+                and _is_inside_storage(current_dir, root)
+                and os.path.abspath(current_dir) not in category_roots
+            ):
+                proj_folder = current_dir
+            if (
+                proj_folder
+                and _is_inside_storage(proj_folder, root)
+                and os.path.abspath(proj_folder) == os.path.abspath(current_dir)
+                and os.path.abspath(proj_folder) not in category_roots
+                and not remaining_entries
+            ):
+                # Nothing else is recorded in this folder, so it belongs to the project.
+                if not _safe_remove_path(proj_folder):
+                    return "locked"
+                return "deleted"
+
+            if remaining_entries:
+                try:
+                    _atomic_write_json(meta_path, remaining_entries)
+                except Exception:
+                    return "locked"
+            else:
+                try:
+                    if os.path.exists(meta_path):
+                        os.remove(meta_path)
+                    if _is_inside_storage(current_dir, root) and os.path.abspath(current_dir) not in category_roots:
+                        if os.path.isdir(current_dir) and not os.listdir(current_dir):
+                            os.rmdir(current_dir)
+                except Exception:
+                    return "locked"
             return "deleted"
-
-        if remaining_entries:
-            try:
-                _atomic_write_json(meta_path, remaining_entries)
-            except Exception:
-                return "locked"
-        else:
-            try:
-                if os.path.exists(meta_path):
-                    os.remove(meta_path)
-                if _is_inside_storage(current_dir, root) and os.path.abspath(current_dir) not in category_roots:
-                    if os.path.isdir(current_dir) and not os.listdir(current_dir):
-                        os.rmdir(current_dir)
-            except Exception:
-                return "locked"
-        return "deleted"
 
     return "not_found"
 
@@ -452,38 +469,38 @@ def save_media_metadata(target_dir: str, item_data: Dict[str, Any]) -> Dict[str,
         else:
             target_dir = os.path.join(storage_manager.get_storage_root(), target_dir)
 
-    os.makedirs(target_dir, exist_ok=True)
-
     if not item_data.get("saved_at"):
         item_data["saved_at"] = time.time()
 
-    meta_path = os.path.join(target_dir, INDEX_FILE_NAME)
-    current_items: List[Dict[str, Any]] = []
+    with get_folder_lock(target_dir):
+        os.makedirs(target_dir, exist_ok=True)
+        meta_path = os.path.join(target_dir, INDEX_FILE_NAME)
+        current_items: List[Dict[str, Any]] = []
 
-    if os.path.exists(meta_path):
-        try:
-            with open(meta_path, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-                if isinstance(loaded, list):
-                    current_items = [it for it in loaded if isinstance(it, dict)]
-                elif isinstance(loaded, dict):
-                    current_items = [loaded]
-        except Exception:
-            current_items = []
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    loaded = json.load(f)
+                    if isinstance(loaded, list):
+                        current_items = [it for it in loaded if isinstance(it, dict)]
+                    elif isinstance(loaded, dict):
+                        current_items = [loaded]
+            except Exception:
+                current_items = []
 
-    # Update if item with same ID exists, otherwise append
-    item_id = item_data.get("id")
-    updated = False
-    for idx, existing in enumerate(current_items):
-        if item_id and existing.get("id") == item_id:
-            current_items[idx] = item_data
-            updated = True
-            break
+        # Update if item with same ID exists, otherwise append
+        item_id = item_data.get("id")
+        updated = False
+        for idx, existing in enumerate(current_items):
+            if item_id and existing.get("id") == item_id:
+                current_items[idx] = item_data
+                updated = True
+                break
 
-    if not updated:
-        current_items.append(item_data)
+        if not updated:
+            current_items.append(item_data)
 
-    _atomic_write_json(meta_path, current_items)
+        _atomic_write_json(meta_path, current_items)
 
     return item_data
 
@@ -538,88 +555,89 @@ def delete_vault_item(item_id: str) -> str:
     for current_dir, _, files in os.walk(root):
         if INDEX_FILE_NAME not in files:
             continue
-        meta_path = os.path.join(current_dir, INDEX_FILE_NAME)
-        try:
-            with open(meta_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception:
-            continue
-
-        item_found = False
-        item_to_delete: Optional[Dict[str, Any]] = None
-        remaining_items: List[Dict[str, Any]] = []
-
-        if isinstance(data, dict):
-            data = [data]
-
-        if isinstance(data, list):
-            for entry in data:
-                if not isinstance(entry, dict):
-                    continue
-                if entry.get("id") == item_id:
-                    item_found = True
-                    item_to_delete = entry
-                elif "files" in entry and isinstance(entry["files"], list):
-                    new_files = []
-                    for f in entry["files"]:
-                        if isinstance(f, dict) and f.get("id") == item_id:
-                            item_found = True
-                            item_to_delete = f
-                        else:
-                            new_files.append(f)
-                    entry["files"] = new_files
-                    remaining_items.append(entry)
-                else:
-                    remaining_items.append(entry)
-
-        if not item_found:
-            continue
-
-        file_path = item_to_delete.get("file_path") if item_to_delete else None
-        if file_path and _is_inside_storage(file_path, root) and os.path.isfile(file_path):
-            if not _safe_remove_path(file_path):
-                return "locked"
-
-        thumb_path = item_to_delete.get("thumbnail_path") if item_to_delete else None
-        if thumb_path and _is_inside_storage(thumb_path, root) and os.path.isfile(thumb_path):
-            _safe_remove_path(thumb_path)
-            thumb_parent = os.path.dirname(thumb_path)
+        with get_folder_lock(current_dir):
+            meta_path = os.path.join(current_dir, INDEX_FILE_NAME)
             try:
-                if os.path.basename(thumb_parent) == "covers" and not os.listdir(thumb_parent):
-                    os.rmdir(thumb_parent)
-            except OSError:
-                pass
-
-        has_files_left = False
-        for r in remaining_items:
-            if isinstance(r, dict) and "files" in r:
-                if len(r["files"]) > 0:
-                    has_files_left = True
-                    break
-            else:
-                has_files_left = True
-                break
-
-        if remaining_items and has_files_left:
-            try:
-                _atomic_write_json(meta_path, remaining_items)
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
             except Exception:
-                return "locked"
-        else:
-            try:
-                if os.path.exists(meta_path):
-                    os.remove(meta_path)
-            except Exception:
-                return "locked"
+                continue
 
-            if os.path.abspath(current_dir) != os.path.abspath(root):
+            item_found = False
+            item_to_delete: Optional[Dict[str, Any]] = None
+            remaining_items: List[Dict[str, Any]] = []
+
+            if isinstance(data, dict):
+                data = [data]
+
+            if isinstance(data, list):
+                for entry in data:
+                    if not isinstance(entry, dict):
+                        continue
+                    if entry.get("id") == item_id:
+                        item_found = True
+                        item_to_delete = entry
+                    elif "files" in entry and isinstance(entry["files"], list):
+                        new_files = []
+                        for f in entry["files"]:
+                            if isinstance(f, dict) and f.get("id") == item_id:
+                                item_found = True
+                                item_to_delete = f
+                            else:
+                                new_files.append(f)
+                        entry["files"] = new_files
+                        remaining_items.append(entry)
+                    else:
+                        remaining_items.append(entry)
+
+            if not item_found:
+                continue
+
+            file_path = item_to_delete.get("file_path") if item_to_delete else None
+            if file_path and _is_inside_storage(file_path, root) and os.path.isfile(file_path):
+                if not _safe_remove_path(file_path):
+                    return "locked"
+
+            thumb_path = item_to_delete.get("thumbnail_path") if item_to_delete else None
+            if thumb_path and _is_inside_storage(thumb_path, root) and os.path.isfile(thumb_path):
+                _safe_remove_path(thumb_path)
+                thumb_parent = os.path.dirname(thumb_path)
                 try:
-                    if os.path.exists(current_dir) and not os.listdir(current_dir):
-                        os.rmdir(current_dir)
+                    if os.path.basename(thumb_parent) == "covers" and not os.listdir(thumb_parent):
+                        os.rmdir(thumb_parent)
                 except OSError:
                     pass
 
-        return "deleted"
+            has_files_left = False
+            for r in remaining_items:
+                if isinstance(r, dict) and "files" in r:
+                    if len(r["files"]) > 0:
+                        has_files_left = True
+                        break
+                else:
+                    has_files_left = True
+                    break
+
+            if remaining_items and has_files_left:
+                try:
+                    _atomic_write_json(meta_path, remaining_items)
+                except Exception:
+                    return "locked"
+            else:
+                try:
+                    if os.path.exists(meta_path):
+                        os.remove(meta_path)
+                except Exception:
+                    return "locked"
+
+                if os.path.abspath(current_dir) != os.path.abspath(root):
+                    try:
+                        if os.path.exists(current_dir) and not os.listdir(current_dir):
+                            os.rmdir(current_dir)
+                    except OSError:
+                        pass
+
+            return "deleted"
 
     return "not_found"
 
@@ -689,101 +707,102 @@ def rename_vault_item(item_id: str, new_name: str, title_only: bool = False) -> 
     for current_dir, _, files in os.walk(root):
         if INDEX_FILE_NAME not in files:
             continue
-        meta_path = os.path.join(current_dir, INDEX_FILE_NAME)
-        try:
-            with open(meta_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception:
-            continue
+        with get_folder_lock(current_dir):
+            meta_path = os.path.join(current_dir, INDEX_FILE_NAME)
+            try:
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception:
+                continue
 
-        was_dict = isinstance(data, dict)
-        entries = [data] if was_dict else ([e for e in data if isinstance(e, dict)] if isinstance(data, list) else None)
-        if entries is None:
-            continue
+            was_dict = isinstance(data, dict)
+            entries = [data] if was_dict else ([e for e in data if isinstance(e, dict)] if isinstance(data, list) else None)
+            if entries is None:
+                continue
 
-        target_item, siblings = _find_item_in_entries(entries, item_id)
-        if not target_item:
-            continue
+            target_item, siblings = _find_item_in_entries(entries, item_id)
+            if not target_item:
+                continue
 
-        payload_to_write: Any = entries[0] if was_dict and len(entries) == 1 else entries
+            payload_to_write: Any = entries[0] if was_dict and len(entries) == 1 else entries
 
-        if title_only:
-            clean_title = " ".join(str(new_name or "").split()).strip()
-            if not clean_title:
+            if title_only:
+                clean_title = " ".join(str(new_name or "").split()).strip()
+                if not clean_title:
+                    return {"status": "invalid"}
+                target_item["title"] = clean_title
+                try:
+                    _atomic_write_json(meta_path, payload_to_write)
+                except Exception:
+                    return {"status": "locked"}
+                return {"status": "renamed", "item": target_item}
+
+            old_path = target_item.get("file_path") or ""
+            orig_filename = target_item.get("filename") or (os.path.basename(old_path) if old_path else "")
+            if not orig_filename:
                 return {"status": "invalid"}
-            target_item["title"] = clean_title
+
+            _, orig_ext = os.path.splitext(orig_filename)
+            stem = " ".join(str(new_name or "").split()).strip()
+            if orig_ext:
+                if stem.lower() == orig_ext.lower():
+                    return {"status": "invalid"}
+                if stem.lower().endswith(orig_ext.lower()):
+                    stem = stem[: -len(orig_ext)].strip()
+
+            clean_stem = storage_manager.sanitize_name(stem)
+            if not clean_stem:
+                return {"status": "invalid"}
+
+            new_filename = f"{clean_stem}{orig_ext}"
+            parent_dir = os.path.dirname(os.path.abspath(old_path)) if old_path else os.path.abspath(current_dir)
+            new_path = os.path.abspath(os.path.join(parent_dir, new_filename))
+
+            if (old_path and not _is_inside_storage(old_path, root_abs)) or not _is_inside_storage(new_path, root_abs):
+                return {"status": "invalid"}
+
+            for sib in (siblings or []):
+                if not isinstance(sib, dict) or sib is target_item:
+                    continue
+                sib_path = sib.get("file_path") or ""
+                sib_dir = os.path.dirname(os.path.abspath(sib_path)) if sib_path else os.path.abspath(current_dir)
+                if os.path.normcase(sib_dir) == os.path.normcase(parent_dir) and (sib.get("filename") or "").lower() == new_filename.lower():
+                    return {"status": "conflict"}
+
+            abs_old = os.path.abspath(old_path) if old_path else ""
+            did_disk_rename, disk_err = _rename_physical_file(abs_old, new_path)
+            if disk_err:
+                return {"status": disk_err}
+
+            # Keep paired subtitle sidecars aligned with the renamed video file
+            if did_disk_rename and abs_old:
+                old_stem = os.path.splitext(abs_old)[0]
+                new_stem = os.path.splitext(new_path)[0]
+                for side_ext in (".srt", ".words.json"):
+                    if os.path.isfile(f"{old_stem}{side_ext}") and not os.path.exists(f"{new_stem}{side_ext}"):
+                        try:
+                            os.rename(f"{old_stem}{side_ext}", f"{new_stem}{side_ext}")
+                        except OSError:
+                            pass
+
+            rel = os.path.relpath(new_path, root_abs).replace("\\", "/")
+            rel_url = urllib.parse.quote(rel, safe="/")
+            target_item["filename"] = new_filename
+            target_item["title"] = new_filename
+            target_item["file_path"] = new_path
+            target_item["url"] = f"/media-vault/{rel_url}"
+
             try:
                 _atomic_write_json(meta_path, payload_to_write)
             except Exception:
-                return {"status": "locked"}
-            return {"status": "renamed", "item": target_item}
-
-        old_path = target_item.get("file_path") or ""
-        orig_filename = target_item.get("filename") or (os.path.basename(old_path) if old_path else "")
-        if not orig_filename:
-            return {"status": "invalid"}
-
-        _, orig_ext = os.path.splitext(orig_filename)
-        stem = " ".join(str(new_name or "").split()).strip()
-        if orig_ext:
-            if stem.lower() == orig_ext.lower():
-                return {"status": "invalid"}
-            if stem.lower().endswith(orig_ext.lower()):
-                stem = stem[: -len(orig_ext)].strip()
-
-        clean_stem = storage_manager.sanitize_name(stem)
-        if not clean_stem:
-            return {"status": "invalid"}
-
-        new_filename = f"{clean_stem}{orig_ext}"
-        parent_dir = os.path.dirname(os.path.abspath(old_path)) if old_path else os.path.abspath(current_dir)
-        new_path = os.path.abspath(os.path.join(parent_dir, new_filename))
-
-        if (old_path and not _is_inside_storage(old_path, root_abs)) or not _is_inside_storage(new_path, root_abs):
-            return {"status": "invalid"}
-
-        for sib in (siblings or []):
-            if not isinstance(sib, dict) or sib is target_item:
-                continue
-            sib_path = sib.get("file_path") or ""
-            sib_dir = os.path.dirname(os.path.abspath(sib_path)) if sib_path else os.path.abspath(current_dir)
-            if os.path.normcase(sib_dir) == os.path.normcase(parent_dir) and (sib.get("filename") or "").lower() == new_filename.lower():
-                return {"status": "conflict"}
-
-        abs_old = os.path.abspath(old_path) if old_path else ""
-        did_disk_rename, disk_err = _rename_physical_file(abs_old, new_path)
-        if disk_err:
-            return {"status": disk_err}
-
-        # Keep paired subtitle sidecars aligned with the renamed video file
-        if did_disk_rename and abs_old:
-            old_stem = os.path.splitext(abs_old)[0]
-            new_stem = os.path.splitext(new_path)[0]
-            for side_ext in (".srt", ".words.json"):
-                if os.path.isfile(f"{old_stem}{side_ext}") and not os.path.exists(f"{new_stem}{side_ext}"):
+                if did_disk_rename and os.path.exists(new_path) and not os.path.exists(abs_old):
                     try:
-                        os.rename(f"{old_stem}{side_ext}", f"{new_stem}{side_ext}")
+                        os.rename(new_path, abs_old)
                     except OSError:
                         pass
+                return {"status": "locked"}
 
-        rel = os.path.relpath(new_path, root_abs).replace("\\", "/")
-        rel_url = urllib.parse.quote(rel, safe="/")
-        target_item["filename"] = new_filename
-        target_item["title"] = new_filename
-        target_item["file_path"] = new_path
-        target_item["url"] = f"/media-vault/{rel_url}"
-
-        try:
-            _atomic_write_json(meta_path, payload_to_write)
-        except Exception:
-            if did_disk_rename and os.path.exists(new_path) and not os.path.exists(abs_old):
-                try:
-                    os.rename(new_path, abs_old)
-                except OSError:
-                    pass
-            return {"status": "locked"}
-
-        return {"status": "renamed", "item": target_item}
+            return {"status": "renamed", "item": target_item}
 
     return {"status": "not_found"}
 

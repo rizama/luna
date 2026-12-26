@@ -3588,9 +3588,27 @@ function setTaskStatuses(statusArr, progressData, computedProgressPct) {
         if (newStatus === 'done') {
           amountEl.innerText = txSrc || (currentStage === 'transcript_found' ? 'YouTube Captions' : 'Ready');
         } else if (newStatus === 'running') {
-          amountEl.innerText = currentStage === 'checking_transcript'
-            ? 'Checking...'
-            : (currentStage === 'extracting_audio' ? 'Downloading audio...' : 'Transcribing...');
+          if (currentStage === 'checking_transcript') {
+            amountEl.innerText = 'Checking captions...';
+          } else if (currentStage === 'extracting_audio') {
+            amountEl.innerText = 'Downloading audio...';
+          } else if (currentStage === 'preparing_audio') {
+            amountEl.innerText = 'Preparing audio...';
+          } else if (currentStage === 'uploading') {
+            amountEl.innerText = 'Uploading audio...';
+          } else {
+            amountEl.innerText = 'Transcribing...';
+          }
+        }
+      } else if (row.key === 'virality') {
+        if (newStatus === 'running') {
+          if (currentStage === 'downloading_audio_signals') {
+            amountEl.innerText = 'Downloading audio...';
+          } else if (currentStage === 'reading_stream_signals') {
+            amountEl.innerText = 'Stream signals...';
+          } else {
+            amountEl.innerText = row.amount;
+          }
         }
       } else if (row.key === 'check_sub') {
         if (newStatus === 'done') {
@@ -3618,7 +3636,16 @@ function setTaskStatuses(statusArr, progressData, computedProgressPct) {
 
         if (isDownload) {
           if (progressPctEl) progressPctEl.classList.remove('hidden');
-          if (progressStageEl) progressStageEl.classList.add('hidden');
+          const showAiDlDetail = (row.key === 'virality' || row.key === 'transcript' || row.key === 'ingest')
+            && Boolean(progressData && progressData.stage_detail);
+          if (progressStageEl) {
+            if (showAiDlDetail) {
+              progressStageEl.innerText = progressData.stage_detail;
+              progressStageEl.classList.remove('hidden');
+            } else {
+              progressStageEl.classList.add('hidden');
+            }
+          }
           if (progressFillEl) progressFillEl.classList.remove('task-indeterminate-bar');
 
           const pctVal = typeof computedProgressPct === 'number' ? computedProgressPct : 0;
@@ -5174,8 +5201,12 @@ function updateProgressUI(stage, data) {
   if (currentActionType === 'type_yt_ai_clip' || currentActionType === 'ai_clip') {
     if (stage === 'queued' || stage === 'downloading') {
       const isPartialProbe = activeTaskUsePartial && !(pData && pData.download_speed);
+      const rawDetail = (pData && pData.stage_detail) || '';
+      const safeDetail = (!isPartialProbe && rawDetail === 'Reading video metadata & heatmap...')
+        ? ''
+        : rawDetail;
       stageMainTitle.innerText = isPartialProbe ? 'Reading video info' : 'Downloading source video';
-      stageSubTitle.innerText = (pData && pData.stage_detail)
+      stageSubTitle.innerText = safeDetail
         || (isPartialProbe ? 'Reading YouTube metadata & heatmap cues' : `Downloading the ${activeTaskQuality}p video stream`);
       setTaskStatusMap({ ingest: 'running' }, pData, isPartialProbe ? 0 : progressPct);
     } else if (stage === 'checking_transcript') {
@@ -5194,13 +5225,20 @@ function updateProgressUI(stage, data) {
       stageMainTitle.innerText = 'Downloading Audio';
       stageSubTitle.innerText = (pData && pData.stage_detail) || 'Downloading audio for transcription';
       setTaskStatusMap({ ingest: 'done', transcript: 'running' }, pData, progressPct);
+    } else if (stage === 'preparing_audio') {
+      stageMainTitle.innerText = 'Preparing Audio';
+      stageSubTitle.innerText = (pData && pData.stage_detail) || 'Preparing audio track with FFmpeg';
+      setTaskStatusMap({ ingest: 'done', transcript: 'running' }, pData, 0);
+    } else if (stage === 'uploading') {
+      stageMainTitle.innerText = 'Uploading Audio';
+      stageSubTitle.innerText = (pData && pData.stage_detail) || 'Uploading audio for transcription';
+      setTaskStatusMap({ ingest: 'done', transcript: 'running' }, pData, 0);
     } else if (
       stage === 'transcribing' ||
       stage === 'transcribing_groq' ||
       stage === 'transcribing_gemini' ||
       stage === 'transcribing_elevenlabs' ||
-      stage === 'transcribing_local' ||
-      stage === 'uploading'
+      stage === 'transcribing_local'
     ) {
       stageMainTitle.innerText = 'Transcript';
       stageSubTitle.innerText = (pData && pData.stage_detail) || 'Transcribing audio with speech-to-text';
@@ -9903,7 +9941,8 @@ function handleVaultCardMenuAction(action) {
       if (ctx.type === 'workspace-header') enterFileSelectionMode(null);
       else if (!proj.virtual) enterVaultSelectionMode(proj.project_id);
     } else if (action === 'rename' && !proj.virtual) {
-      promptRenameWorkspace(proj.project_id, proj.workspace_name);
+      if (ctx.type === 'workspace-header') startInlineRenameWorkspace(proj.project_id);
+      else promptRenameWorkspace(proj.project_id, proj.workspace_name);
     } else if (action === 'delete' && !proj.virtual) {
       confirmDeleteVaultProject(proj.project_id, proj.workspace_name);
     }
@@ -9918,7 +9957,14 @@ function handleVaultCardMenuAction(action) {
     } else if (action === 'select') {
       enterFileSelectionMode(file.id);
     } else if (action === 'rename') {
-      promptRenameVaultItem(file.id);
+      const activeProj = currentActiveProjectId
+        ? vaultProjects.find(p => p.project_id === currentActiveProjectId)
+        : null;
+      if (activeProj && isAiClipperProject(activeProj) && document.getElementById(`clip-title-${file.id}`)) {
+        startInlineRenameClipTitle(file.id);
+      } else {
+        promptRenameVaultItem(file.id);
+      }
     } else if (action === 'delete') {
       confirmDeleteVaultItem(file.id, file.title || file.filename, file.file_path);
     }
@@ -10387,8 +10433,27 @@ async function openProjectPage(projectId) {
 
   const files = proj.files || [];
   const totalSize = files.reduce((acc, f) => acc + (f.file_size || 0), 0);
+  const isVirtualProj = !!proj.virtual;
 
-  if (titleEl) titleEl.innerText = proj.workspace_name || 'Workspace';
+  if (titleEl) {
+    titleEl.innerText = proj.workspace_name || 'Workspace';
+    if (isVirtualProj) {
+      titleEl.classList.remove('luna-inline-rename-editable');
+      titleEl.removeAttribute('title');
+      titleEl.onclick = null;
+    } else {
+      titleEl.classList.add('luna-inline-rename-editable');
+      titleEl.setAttribute('title', 'Click to rename');
+      titleEl.onclick = () => startInlineRenameWorkspace(proj.project_id, 'projectDetailPageTitle');
+    }
+  }
+  const btnInlineRenameWs = document.getElementById('btnInlineRenameWorkspace');
+  if (btnInlineRenameWs) {
+    btnInlineRenameWs.classList.toggle('hidden', isVirtualProj);
+    btnInlineRenameWs.onclick = isVirtualProj
+      ? null
+      : () => startInlineRenameWorkspace(proj.project_id, 'projectDetailPageTitle');
+  }
   if (idEl) idEl.innerText = `ID: ${proj.project_id}`;
   if (srcEl) {
     srcEl.innerHTML = '';
@@ -10405,8 +10470,6 @@ async function openProjectPage(projectId) {
   const clipperId = document.getElementById('clipperWorkspaceId');
   const btnClipperRename = document.getElementById('btnClipperRename');
   const btnClipperDelete = document.getElementById('btnClipperDelete');
-
-  const isVirtualProj = !!proj.virtual;
 
   if (btnDetailMenu) {
     btnDetailMenu.classList.toggle('hidden', isVirtualProj && files.length === 0);
@@ -10425,7 +10488,25 @@ async function openProjectPage(projectId) {
     }
   });
 
-  if (clipperTitle) clipperTitle.innerText = proj.workspace_name || 'Workspace';
+  if (clipperTitle) {
+    clipperTitle.innerText = proj.workspace_name || 'Workspace';
+    if (isVirtualProj) {
+      clipperTitle.classList.remove('luna-inline-rename-editable');
+      clipperTitle.removeAttribute('title');
+      clipperTitle.onclick = null;
+    } else {
+      clipperTitle.classList.add('luna-inline-rename-editable');
+      clipperTitle.setAttribute('title', 'Click to rename');
+      clipperTitle.onclick = () => startInlineRenameWorkspace(proj.project_id, 'clipperWorkspaceTitle');
+    }
+  }
+  const btnInlineRenameClipperWs = document.getElementById('btnInlineRenameClipperWorkspace');
+  if (btnInlineRenameClipperWs) {
+    btnInlineRenameClipperWs.classList.toggle('hidden', isVirtualProj);
+    btnInlineRenameClipperWs.onclick = isVirtualProj
+      ? null
+      : () => startInlineRenameWorkspace(proj.project_id, 'clipperWorkspaceTitle');
+  }
   if (clipperId) clipperId.innerText = `ID: ${proj.project_id}`;
   const btnOpenStudio = document.getElementById('btnOpenAiClipperStudio');
   if (btnOpenStudio) {
@@ -11878,7 +11959,7 @@ function renderClipperWorkflow(proj) {
 
           ${isZeroApiCard ? '' : `
             <div class="px-3 pt-2.5 pb-1">
-              <h4 id="clip-title-${file.id}" class="text-[11px] font-semibold text-white line-clamp-1 leading-snug">${escapedTitle}</h4>
+              <h4 id="clip-title-${file.id}" class="text-[11px] font-semibold text-white line-clamp-1 leading-snug luna-inline-rename-editable" title="Click to rename" data-no-drag="true" onclick="event.stopPropagation(); startInlineRenameClipTitle('${file.id}')">${escapedTitle}</h4>
             </div>
             ${captionTrigger}
           `}
@@ -12448,6 +12529,195 @@ function closeRenameModal() {
   if (modal) modal.classList.add('hidden');
 }
 
+async function renameVaultProjectById(projectId, newName) {
+  try {
+    const res = await fetch(`/api/vault/project/${encodeURIComponent(projectId)}/rename`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ new_name: newName }),
+    });
+    if (res.ok) {
+      const proj = vaultProjects.find(p => p.project_id === projectId);
+      if (proj) {
+        proj.workspace_name = newName;
+      }
+      if (currentActiveProjectId === projectId) {
+        const titleEl = document.getElementById('projectDetailPageTitle');
+        if (titleEl) titleEl.innerText = newName;
+        const clipperTitleEl = document.getElementById('clipperWorkspaceTitle');
+        if (clipperTitleEl) clipperTitleEl.innerText = newName;
+        const breadcrumbEl = document.getElementById('detailViewBreadcrumb');
+        if (breadcrumbEl) breadcrumbEl.innerText = `${projectId}`;
+        document.title = `${newName} (${projectId}) | Luna`;
+      }
+      await loadVaultItems();
+      return { ok: true, name: newName };
+    }
+    let errDetail = 'An error occurred while saving the workspace name.';
+    try {
+      const errJson = await res.json();
+      if (errJson && errJson.detail) errDetail = errJson.detail;
+    } catch (_) {}
+    return { ok: false, heading: 'Could not rename', detail: errDetail };
+  } catch (e) {
+    return { ok: false, heading: 'Connection Error', detail: 'Could not connect to the server while updating the workspace.' };
+  }
+}
+
+async function renameVaultClipTitleById(fileId, newName) {
+  const activeProj = currentActiveProjectId
+    ? vaultProjects.find(p => p.project_id === currentActiveProjectId)
+    : null;
+  try {
+    const res = await fetch(`/api/vault/item/${encodeURIComponent(fileId)}/rename`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ new_name: newName, title_only: true }),
+    });
+    if (res.ok) {
+      const payload = await res.json();
+      const updatedItem = (payload && payload.item) || {};
+      const newTitle = updatedItem.title || newName;
+      const syncClipRecord = (rec) => {
+        if (rec) Object.assign(rec, updatedItem, { title: newTitle });
+      };
+      if (activeProj && Array.isArray(activeProj.files)) {
+        syncClipRecord(activeProj.files.find(f => f.id === fileId));
+      }
+      if (Array.isArray(clipperFilesCache)) {
+        syncClipRecord(clipperFilesCache.find(f => f.id === fileId));
+      }
+      syncClipRecord(vaultItems.find(it => it.id === fileId));
+
+      const titleNode = document.getElementById(`clip-title-${fileId}`);
+      if (titleNode) {
+        titleNode.textContent = newTitle;
+      }
+      await loadVaultItems();
+      return { ok: true, title: newTitle };
+    }
+    let errDetail = 'An error occurred while renaming the clip.';
+    try {
+      const errJson = await res.json();
+      if (errJson && errJson.detail) errDetail = errJson.detail;
+    } catch (_) {}
+    return { ok: false, heading: 'Could not rename clip', detail: errDetail };
+  } catch (e) {
+    return { ok: false, heading: 'Connection Error', detail: 'Could not connect to the server while renaming the clip.' };
+  }
+}
+
+function startInlineRename(targetEl, { initialValue, ariaLabel, maxLength = 120, onCommit }) {
+  if (!targetEl || targetEl.dataset.inlineRenaming === '1') return;
+  targetEl.dataset.inlineRenaming = '1';
+  const originalText = targetEl.textContent || '';
+  const baseValue = String(initialValue != null ? initialValue : originalText).trim();
+
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = baseValue;
+  input.maxLength = maxLength;
+  input.autocomplete = 'off';
+  input.setAttribute('aria-label', ariaLabel || 'Rename');
+  input.setAttribute('data-no-drag', 'true');
+  const computed = window.getComputedStyle(targetEl);
+  input.className = 'luna-inline-rename-input';
+  input.style.fontSize = computed.fontSize;
+  input.style.fontWeight = computed.fontWeight;
+  input.style.lineHeight = computed.lineHeight;
+  input.style.fontFamily = computed.fontFamily;
+  const rect = targetEl.getBoundingClientRect();
+  if (rect.width > 0) {
+    input.style.width = `${Math.max(160, Math.min(480, Math.ceil(rect.width) + 28))}px`;
+  }
+
+  targetEl.classList.add('hidden');
+  targetEl.insertAdjacentElement('afterend', input);
+  input.focus();
+  input.select();
+
+  let settled = false;
+  const cleanup = () => {
+    input.remove();
+    targetEl.classList.remove('hidden');
+    delete targetEl.dataset.inlineRenaming;
+  };
+
+  const finish = async (shouldSave) => {
+    if (settled) return;
+    settled = true;
+    const nextValue = input.value.trim();
+    if (!shouldSave || !nextValue || nextValue === baseValue) {
+      targetEl.textContent = originalText;
+      cleanup();
+      return;
+    }
+    input.disabled = true;
+    const result = await onCommit(nextValue);
+    if (result && result.ok) {
+      targetEl.textContent = result.title || result.name || nextValue;
+      cleanup();
+    } else {
+      targetEl.textContent = originalText;
+      cleanup();
+      showNoticeModal(
+        (result && result.heading) || 'Could not rename',
+        (result && result.detail) || 'An error occurred while saving the new name.'
+      );
+    }
+  };
+
+  ['click', 'mousedown', 'pointerdown', 'dblclick'].forEach((evt) => {
+    input.addEventListener(evt, (e) => e.stopPropagation());
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      finish(true);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      finish(false);
+    } else {
+      e.stopPropagation();
+    }
+  });
+  input.addEventListener('blur', () => {
+    finish(true);
+  });
+}
+
+function startInlineRenameWorkspace(projectId, anchorElId) {
+  const proj = vaultProjects.find(p => p.project_id === projectId);
+  if (!proj || proj.virtual) return;
+  let targetEl = anchorElId ? document.getElementById(anchorElId) : null;
+  if (!targetEl) {
+    targetEl = isAiClipperProject(proj)
+      ? document.getElementById('clipperWorkspaceTitle')
+      : document.getElementById('projectDetailPageTitle');
+  }
+  if (!targetEl) return;
+  startInlineRename(targetEl, {
+    initialValue: proj.workspace_name || targetEl.textContent || '',
+    ariaLabel: 'Rename workspace',
+    maxLength: 100,
+    onCommit: (nextName) => renameVaultProjectById(projectId, nextName),
+  });
+}
+
+function startInlineRenameClipTitle(fileId) {
+  const file = findActiveProjectFile(fileId);
+  const targetEl = document.getElementById(`clip-title-${fileId}`);
+  if (!file || !targetEl) return;
+  startInlineRename(targetEl, {
+    initialValue: file.title || file.filename || targetEl.textContent || '',
+    ariaLabel: 'Rename clip',
+    maxLength: 120,
+    onCommit: (nextTitle) => renameVaultClipTitleById(fileId, nextTitle),
+  });
+}
+
 async function submitRenameWorkspace() {
   const input = document.getElementById('renameWsInput');
   const targetId = document.getElementById('renameWsTargetId');
@@ -12460,47 +12730,11 @@ async function submitRenameWorkspace() {
   if (!newName || !idValue) return;
 
   if (targetType === 'clip-title') {
-    const activeProj = currentActiveProjectId
-      ? vaultProjects.find(p => p.project_id === currentActiveProjectId)
-      : null;
-    try {
-      const res = await fetch(`/api/vault/item/${encodeURIComponent(idValue)}/rename`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ new_name: newName, title_only: true }),
-      });
-      if (res.ok) {
-        const payload = await res.json();
-        const updatedItem = (payload && payload.item) || {};
-        const newTitle = updatedItem.title || newName;
-        closeRenameModal();
-
-        const syncClipRecord = (rec) => {
-          if (rec) Object.assign(rec, updatedItem, { title: newTitle });
-        };
-        if (activeProj && Array.isArray(activeProj.files)) {
-          syncClipRecord(activeProj.files.find(f => f.id === idValue));
-        }
-        if (Array.isArray(clipperFilesCache)) {
-          syncClipRecord(clipperFilesCache.find(f => f.id === idValue));
-        }
-        syncClipRecord(vaultItems.find(it => it.id === idValue));
-
-        const titleNode = document.getElementById(`clip-title-${idValue}`);
-        if (titleNode) {
-          titleNode.textContent = newTitle;
-        }
-        await loadVaultItems();
-      } else {
-        let errDetail = 'An error occurred while renaming the clip.';
-        try {
-          const errJson = await res.json();
-          if (errJson && errJson.detail) errDetail = errJson.detail;
-        } catch (_) {}
-        showNoticeModal('Could not rename clip', errDetail);
-      }
-    } catch (e) {
-      showNoticeModal('Connection Error', 'Could not connect to the server while renaming the clip.');
+    const result = await renameVaultClipTitleById(idValue, newName);
+    if (result.ok) {
+      closeRenameModal();
+    } else {
+      showNoticeModal(result.heading, result.detail);
     }
     return;
   }
@@ -12547,38 +12781,11 @@ async function submitRenameWorkspace() {
     return;
   }
 
-  try {
-    const res = await fetch(`/api/vault/project/${idValue}/rename`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ new_name: newName }),
-    });
-    if (res.ok) {
-      closeRenameModal();
-      const proj = vaultProjects.find(p => p.project_id === idValue);
-      if (proj) {
-        proj.workspace_name = newName;
-      }
-      if (currentActiveProjectId === idValue) {
-        const titleEl = document.getElementById('projectDetailPageTitle');
-        if (titleEl) titleEl.innerText = newName;
-        const clipperTitleEl = document.getElementById('clipperWorkspaceTitle');
-        if (clipperTitleEl) clipperTitleEl.innerText = newName;
-        const breadcrumbEl = document.getElementById('detailViewBreadcrumb');
-        if (breadcrumbEl) breadcrumbEl.innerText = `${idValue}`;
-        document.title = `${newName} (${idValue}) | Luna`;
-      }
-      await loadVaultItems();
-    } else {
-      let errDetail = 'An error occurred while saving the workspace name.';
-      try {
-        const errJson = await res.json();
-        if (errJson && errJson.detail) errDetail = errJson.detail;
-      } catch (_) {}
-      showNoticeModal('Could not rename', errDetail);
-    }
-  } catch (e) {
-    showNoticeModal('Connection Error', 'Could not connect to the server while updating the workspace.');
+  const result = await renameVaultProjectById(idValue, newName);
+  if (result.ok) {
+    closeRenameModal();
+  } else {
+    showNoticeModal(result.heading, result.detail);
   }
 }
 

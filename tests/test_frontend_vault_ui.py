@@ -663,6 +663,54 @@ class TestFrontendVaultUI(unittest.TestCase):
         self.assertIn("Video MP4", ig_guide)
         self.assertIn("Audio MP3", ig_guide)
 
+    def test_light_mode_selection_and_inline_rename_hooks(self):
+        """Light Mode defines neutral non-blue text selection and Workspace wires inline rename while preserving the modal."""
+        html = self.source
+        css = self.client.get("/assets/ui/luna.css").text
+        self.assertIn('html[data-theme="light"] ::selection', css)
+        sel_block = css[css.index('html[data-theme="light"] ::selection'):css.index('html[data-theme="light"] #studioBackgroundContainer')]
+        self.assertIn("rgba(23, 23, 23", sel_block)
+        self.assertIn("#171717", sel_block)
+        self.assertIn('html[data-theme="light"] input::selection', sel_block)
+
+        for expected in (
+            'id="btnInlineRenameWorkspace"',
+            'id="btnInlineRenameClipperWorkspace"',
+            'id="renameWorkspaceModal"',
+            "function startInlineRename(",
+            "function startInlineRenameWorkspace(",
+            "function startInlineRenameClipTitle(",
+            "luna-inline-rename-input",
+        ):
+            self.assertIn(expected, html)
+        self.assertIn(".luna-inline-rename-input", css)
+        self.assertIn('html[data-theme="light"] .luna-inline-rename-input', css)
+
+    def test_subtitle_style_docs_match_studio_presets(self):
+        """README, in-app Guide, and ROADMAP must match STUDIO_SUB_PRESETS count (Issue #83)."""
+        import os
+        from luna import studio_service
+
+        root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        count = len(studio_service.STUDIO_SUB_PRESETS)
+        self.assertEqual(count, 4)
+
+        with open(os.path.join(root, "README.md"), encoding="utf-8") as fh:
+            readme_text = fh.read()
+        with open(os.path.join(root, "ROADMAP.md"), encoding="utf-8") as fh:
+            roadmap_text = fh.read()
+        docs = {
+            "README.md": readme_text,
+            "ROADMAP.md": roadmap_text,
+            "index.html": self.client.get("/").text,
+        }
+        for name, text in docs.items():
+            with self.subTest(doc=name):
+                self.assertNotIn("6 subtitle styles", text)
+                self.assertNotIn("Pill Box", text)
+                self.assertNotIn("Condensed Impact", text)
+                self.assertIn(f"{count} subtitle styles", text)
+
 
 if __name__ == "__main__":
     unittest.main()
