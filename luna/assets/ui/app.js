@@ -5464,8 +5464,8 @@ function isZeroApiClipItem(item, scoringMode = '') {
 }
 
 /**
- * Build concise Studio video footer metadata tokens (e.g. "Clip #2 • 41s"),
- * keeping zero-second start times and omitting raw timestamp ranges or "MP4 Video".
+ * Build concise Studio video footer metadata tokens (e.g. "Clip #2 • 02:15 - 02:56 • 41s"),
+ * keeping zero-second start times and omitting "MP4 Video".
  */
 function buildStudioVideoMetaParts(item, idx) {
   const parseTimestampSec = (val) => {
@@ -5485,6 +5485,7 @@ function buildStudioVideoMetaParts(item, idx) {
   const parts = [];
   // Check hasClip explicitly because numeric 0s start_time is falsy in JS.
   if (hasClip) parts.push(`Clip #${idx + 1}`);
+  if (hasRange) parts.push(formatClipRangeLabel(item.start_time, item.end_time).range);
   if (item.quality) {
     const qStr = String(item.quality).trim();
     parts.push(/^\d+$/.test(qStr) ? `${qStr}p` : qStr);
@@ -5642,7 +5643,7 @@ function renderOpusResults(data) {
             </div>
             <div class="vault-file-actions flex items-center gap-2">
               ${copyBtn}
-              <a href="${escapeHtml(encodeMediaUrl(downloadUrl))}" download="${escapeHtml(item.filename || 'video.mp4')}" class="luna-download-icon-link" aria-label="Download File">
+              <a href="${escapeHtml(encodeMediaUrl(downloadUrl))}" download="${escapeHtml(item.filename || 'video.mp4')}" class="luna-download-icon-link" title="Save copy to Downloads" aria-label="Save copy to Downloads">
                 <i data-lucide="download" class="w-4 h-4"></i>
               </a>
             </div>
@@ -11909,7 +11910,7 @@ function renderClipperWorkflow(proj) {
       const downloadUrl = file.download_url ? encodeMediaUrl(file.download_url) : mediaUrl;
       const clipTitle = file.title || `Clip #${idx + 1}`;
       const escapedTitle = escapeHtml(clipTitle);
-      const zeroRange = isZeroApiCard ? formatClipRangeLabel(file.start_time, file.end_time) : { range: '', durSec: 0 };
+      const zeroRange = !isTrimProject ? formatClipRangeLabel(file.start_time, file.end_time) : { range: '', durSec: 0 };
 
       const hasCaption = !isTrimProject && !isZeroApiCard && Boolean(file.caption && file.caption.trim());
       const captionSnippet = hasCaption ? escapeHtml(file.caption.trim()) : '';
@@ -11975,7 +11976,7 @@ function renderClipperWorkflow(proj) {
                 <span class="text-[10px] font-sans tabular-nums text-zinc-400 leading-tight mt-0.5 truncate">${zeroRange.range ? `${escapeHtml(zeroRange.range)} · ${zeroRange.durSec}s` : 'Local Moment'}</span>
               ` : `
                 <span class="text-[11px] font-semibold text-white tracking-tight leading-tight">${score !== null ? `Score ${score}%` : `Clip #${idx + 1}`}</span>
-                <span class="text-[10px] font-mono text-zinc-400 leading-tight mt-0.5">Clip #${idx + 1}</span>
+                <span class="text-[10px] font-mono tabular-nums text-zinc-400 leading-tight mt-0.5 truncate">${zeroRange.range ? `Clip #${idx + 1} · ${escapeHtml(zeroRange.range)}` : `Clip #${idx + 1}`}</span>
               `)}
             </div>
             <div class="vault-file-actions flex items-center gap-1.5 shrink-0" data-no-drag="true">
@@ -11987,7 +11988,7 @@ function renderClipperWorkflow(proj) {
                 </svg>
               </button>
               <span class="vault-card-action-sep" aria-hidden="true"></span>
-              <a href="${escapeHtml(downloadUrl)}" download="${escapeHtml(file.filename || `clip_${idx + 1}.mp4`)}" class="luna-download-icon-link" data-no-drag="true" aria-label="Download Clip">
+              <a href="${escapeHtml(downloadUrl)}" download="${escapeHtml(file.filename || `clip_${idx + 1}.mp4`)}" class="luna-download-icon-link" data-no-drag="true" title="Save copy to Downloads" aria-label="Save copy to Downloads">
                 <i data-lucide="download" class="w-4 h-4"></i>
               </a>
             </div>
