@@ -2573,6 +2573,41 @@ body:not(.tab-vault) .vault-selection-bar {
   --hero-spotlight-opacity: 0;
 }
 
+#clipperCanvasViewport {
+  scrollbar-width: auto;
+  -ms-overflow-style: auto;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  #clipperCanvasViewport {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+  }
+}
+
+#clipperCanvasViewport::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+  height: 8px;
+}
+
+#clipperCanvasViewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#clipperCanvasViewport::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.22);
+  border-radius: 9999px;
+}
+
+#clipperCanvasViewport::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.36);
+}
+
+#clipperCanvasViewport::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
 .clipper-dotted-canvas.is-panning {
   cursor: grabbing;
 }
@@ -6951,6 +6986,20 @@ html[data-theme="light"] .clipper-dotted-canvas,
 html[data-theme="light"] .hero-highlight-base {
   background-color: #f5f5f5 !important;
   background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='16' height='16' fill='none'%3E%3Ccircle fill='%23d4d4d4' id='pattern-circle' cx='10' cy='10' r='2.5'%3E%3C/circle%3E%3C/svg%3E") !important;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  html[data-theme="light"] #clipperCanvasViewport {
+    scrollbar-color: rgba(0, 0, 0, 0.24) transparent;
+  }
+}
+
+html[data-theme="light"] #clipperCanvasViewport::-webkit-scrollbar-thumb {
+  background-color: rgba(0, 0, 0, 0.22);
+}
+
+html[data-theme="light"] #clipperCanvasViewport::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(0, 0, 0, 0.36);
 }
 
 html[data-theme="light"] .hero-highlight-spotlight {
