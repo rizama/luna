@@ -58,6 +58,14 @@ class RenderSelectedRequest(BaseModel):
     framing_mode: str = "auto"
 
 
+class SfxStorageRequest(BaseModel):
+    path: str = ""
+
+
+class SfxImportUrlRequest(BaseModel):
+    url: str
+
+
 def _raise_http(exc: Exception) -> None:
     if isinstance(exc, (analyze_service.AnalysisNotFoundError, analyze_service.ClipNotFoundError)):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -234,6 +242,30 @@ async def api_analyze_upload_sfx(request: Request, filename: str = ""):
     return await _read_asset_upload(
         request, filename, 5 * 1024 * 1024, analyze_service.upload_branding_sfx
     )
+
+
+@router.get("/api/analyze/assets/sfx/storage")
+async def api_analyze_get_sfx_storage():
+    try:
+        return analyze_service.get_sfx_storage()
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.put("/api/analyze/assets/sfx/storage")
+async def api_analyze_set_sfx_storage(req: SfxStorageRequest):
+    try:
+        return analyze_service.set_sfx_storage(req.path)
+    except Exception as exc:
+        _raise_http(exc)
+
+
+@router.post("/api/analyze/assets/sfx/import-url")
+async def api_analyze_import_sfx_url(req: SfxImportUrlRequest):
+    try:
+        return analyze_service.import_branding_sfx_url(req.url)
+    except Exception as exc:
+        _raise_http(exc)
 
 
 @router.post("/api/analyze/assets/fonts")

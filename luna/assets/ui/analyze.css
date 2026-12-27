@@ -1855,6 +1855,90 @@ input::placeholder {
   height: 34px;
 }
 
+#anBrSfxFields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+
+.an-sfx-import,
+.an-sfx-storage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--an-border);
+}
+
+.an-sfx-storage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.an-sfx-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.an-sfx-inline .an-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.an-sfx-inline .an-btn {
+  flex-shrink: 0;
+}
+
+.an-sfx-dir-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 640px) {
+  .an-brcard-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .an-asset-item {
+    flex-wrap: wrap;
+  }
+
+  .an-asset-name {
+    flex: 1 1 100%;
+  }
+
+  .an-sfx-inline {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .an-sfx-inline .an-input {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .an-sfx-dir-actions {
+    width: 100%;
+  }
+
+  .an-sfx-dir-actions .an-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}
+
 .an-brpresets {
   display: grid;
   gap: 8px;
@@ -1900,6 +1984,40 @@ input::placeholder {
   height: auto;
   padding: 6px 8px;
   font-size: 12px;
+}
+
+.an-brcard [data-disabled="true"] {
+  opacity: 0.45;
+  transition: opacity 150ms ease;
+}
+
+.an-brcard [data-disabled="true"] input,
+.an-brcard [data-disabled="true"] select,
+.an-brcard [data-disabled="true"] textarea,
+.an-brcard [data-disabled="true"] button,
+.an-brcard [data-disabled="true"] .an-range,
+.an-brcard [data-disabled="true"] .an-brseg-item span,
+.an-brcard [data-disabled="true"] .an-asset-btn,
+.an-brcard [data-disabled="true"] .an-brpreset {
+  cursor: not-allowed;
+}
+
+.an-brcard [data-disabled="true"] .an-br-audio {
+  pointer-events: none;
+  cursor: not-allowed;
+}
+
+.an-brcard [data-disabled="true"] .an-asset-btn:hover {
+  background: transparent;
+}
+
+.an-brcard [data-disabled="true"] .an-brpreset:hover {
+  background: var(--an-panel-2);
+}
+
+.an-brcard [data-disabled="true"] .an-brpreset[aria-pressed="true"]:hover,
+.an-brcard [data-disabled="true"] .an-asset-btn[aria-pressed="true"]:hover {
+  background: var(--an-text);
 }
 
 .an-brcustom {

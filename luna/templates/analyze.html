@@ -762,6 +762,15 @@
                         aria-hidden="true" />
                       <span class="an-hint">MP3, WAV, M4A, OGG. Max 15 seconds, 5 MB.</span>
                     </div>
+                    <div class="an-sfx-import">
+                      <label for="anBrSfxUrlInput" class="an-label">Import from link</label>
+                      <div class="an-sfx-inline">
+                        <input id="anBrSfxUrlInput" type="url" class="an-input"
+                          placeholder="Paste MyInstants sound link or direct .mp3 URL" />
+                        <button type="button" id="anBrSfxImportBtn" class="an-btn an-btn-soft">Import</button>
+                      </div>
+                      <p class="an-hint">MyInstants (/instant/...) or direct audio URL. Saved globally for all workspaces.</p>
+                    </div>
                     <div id="anBrSfxList" class="an-asset-list"></div>
                     <p id="anBrSfxEmpty" class="an-hint">No saved SFX yet.</p>
                     <audio id="anBrSfxPlayer" class="an-br-audio" controls preload="none" hidden></audio>
@@ -769,6 +778,22 @@
                       <label for="anBrSfxVolume">SFX volume</label>
                       <input id="anBrSfxVolume" class="an-range" value="100" type="range" min="0" max="150" step="5" />
                       <output id="anBrSfxVolumeVal" for="anBrSfxVolume">100%</output>
+                    </div>
+                    <div class="an-sfx-storage">
+                      <div class="an-sfx-storage-head">
+                        <label for="anBrSfxDirInput" class="an-label">Save folder (all workspaces)</label>
+                        <span id="anBrSfxDirBadge" class="an-asset-tag">Default</span>
+                      </div>
+                      <div class="an-sfx-inline an-sfx-dir-row">
+                        <input id="anBrSfxDirInput" type="text" class="an-input"
+                          placeholder="Default internal folder" />
+                        <div class="an-sfx-dir-actions">
+                          <button type="button" id="anBrSfxDirBrowseBtn" class="an-btn an-btn-soft">Browse</button>
+                          <button type="button" id="anBrSfxDirSaveBtn" class="an-btn an-btn-soft">Save</button>
+                          <button type="button" id="anBrSfxDirResetBtn" class="an-btn an-btn-soft" disabled>Reset</button>
+                        </div>
+                      </div>
+                      <p class="an-hint">New downloads/uploads save here (readable in all workspaces and external editors). Changing it keeps older files working.</p>
                     </div>
                   </div>
                 </div>

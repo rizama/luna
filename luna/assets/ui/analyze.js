@@ -2053,9 +2053,14 @@
       id: key,
       filename: String(item.filename || key),
       duration: Number(item.duration) || 0,
-      url: '/api/analyze/assets/sfx/' + encodeURIComponent(key) + '/file'
+      url: '/api/analyze/assets/sfx/' + encodeURIComponent(key) + '/file',
+      is_custom_dir: !!item.is_custom_dir,
+      saved_dir: item.saved_dir ? String(item.saved_dir) : '',
+      source_url: item.source_url ? String(item.source_url) : ''
     };
   }
+
+  var sfxStorage = { path: '', default_path: '', is_custom: false, writable: true };
 
   function normalizeAssets(data) {
     var source = data && typeof data === 'object' ? data : {};
@@ -2213,6 +2218,7 @@
       }));
       host.appendChild(item);
     });
+    setSectionDisabled('anBrWmFields', !$('anBrWmEnabled').checked);
   }
 
   function renderSfxList() {
@@ -2226,6 +2232,11 @@
       var item = el('div', { className: 'an-asset-item' });
       item.setAttribute('data-active', String(active));
       item.appendChild(el('span', { className: 'an-asset-name', text: asset.filename }));
+      if (asset.is_custom_dir) {
+        var customTag = el('span', { className: 'an-asset-tag', text: 'Custom' });
+        if (asset.saved_dir) customTag.title = asset.saved_dir;
+        item.appendChild(customTag);
+      }
       if (asset.duration) {
         item.appendChild(el('span', { className: 'an-asset-meta', text: asset.duration.toFixed(2) + 's' }));
       }
@@ -2254,14 +2265,18 @@
         updateBrandingSummary();
       });
       item.appendChild(useBtn);
+      var removeMsg = asset.is_custom_dir
+        ? 'Remove ' + asset.filename + ' from Luna? The file in your custom folder will be kept.'
+        : 'Remove ' + asset.filename + '?';
       item.appendChild(assetDeleteButton('sfx', asset.id, asset.filename, function () {
         if (branding.sfxAssetId === asset.id) {
           branding.sfxAssetId = '';
           $('anBrSfxEnabled').checked = false;
         }
-      }));
+      }, removeMsg));
       host.appendChild(item);
     });
+    setSectionDisabled('anBrSfxFields', !$('anBrSfxEnabled').checked);
   }
 
   function renderFontList() {
@@ -2286,12 +2301,12 @@
     });
   }
 
-  function assetDeleteButton(kind, assetId, label, onDone) {
+  function assetDeleteButton(kind, assetId, label, onDone, confirmMessage) {
     var button = el('button', { className: 'an-asset-btn an-asset-btn-danger', text: 'Remove' });
     button.type = 'button';
     button.setAttribute('aria-label', 'Remove ' + label);
     button.addEventListener('click', async function () {
-      if (!window.confirm('Remove ' + label + '?')) return;
+      if (!window.confirm(confirmMessage || ('Remove ' + label + '?'))) return;
       button.disabled = true;
       try {
         await api('/api/analyze/assets/' + kind + '/' + encodeURIComponent(assetId), { method: 'DELETE' });
@@ -2337,6 +2352,157 @@
       updateBrandingPreview();
     });
     host.appendChild(custom);
+    setSectionDisabled('anBrWmFields', !$('anBrWmEnabled').checked);
+  }
+
+  function setSectionDisabled(containerId, disabled) {
+    var container = $(containerId);
+    if (!container) return;
+    var isDisabled = !!disabled;
+    container.setAttribute('data-disabled', String(isDisabled));
+    container.setAttribute('aria-disabled', String(isDisabled));
+    if ('inert' in container) container.inert = isDisabled;
+    Array.prototype.forEach.call(
+      container.querySelectorAll('input, select, textarea, button'),
+      function (control) {
+        control.disabled = isDisabled;
+      }
+    );
+    Array.prototype.forEach.call(container.querySelectorAll('audio'), function (audio) {
+      if (isDisabled) {
+        try {
+          if (!audio.paused) audio.pause();
+        } catch (_) {
+          /* ignore playback errors */
+        }
+        audio.setAttribute('tabindex', '-1');
+      } else {
+        audio.removeAttribute('tabindex');
+      }
+    });
+    if (containerId === 'anBrSfxFields' && !isDisabled) {
+      var resetBtn = $('anBrSfxDirResetBtn');
+      if (resetBtn) resetBtn.disabled = !sfxStorage.is_custom;
+    }
+  }
+
+  function renderSfxStorage() {
+    var badge = $('anBrSfxDirBadge');
+    var input = $('anBrSfxDirInput');
+    var resetBtn = $('anBrSfxDirResetBtn');
+    if (badge) {
+      badge.textContent = sfxStorage.is_custom ? 'Custom' : 'Default';
+      badge.title = sfxStorage.path || sfxStorage.default_path || '';
+    }
+    if (input) {
+      input.value = sfxStorage.is_custom ? (sfxStorage.path || '') : '';
+      input.placeholder = sfxStorage.default_path || 'Default internal folder';
+    }
+    if (resetBtn) {
+      resetBtn.disabled = !$('anBrSfxEnabled').checked || !sfxStorage.is_custom;
+    }
+  }
+
+  async function loadSfxStorage() {
+    try {
+      var data = await api('/api/analyze/assets/sfx/storage');
+      if (data && typeof data === 'object') {
+        sfxStorage = {
+          path: String(data.path || ''),
+          default_path: String(data.default_path || ''),
+          is_custom: !!data.is_custom,
+          writable: data.writable !== false
+        };
+      }
+    } catch (_) {
+      /* keep existing storage display */
+    }
+    renderSfxStorage();
+  }
+
+  async function saveSfxStorage(nextPath) {
+    var saveBtn = $('anBrSfxDirSaveBtn');
+    var browseBtn = $('anBrSfxDirBrowseBtn');
+    var resetBtn = $('anBrSfxDirResetBtn');
+    if (saveBtn) saveBtn.disabled = true;
+    if (browseBtn) browseBtn.disabled = true;
+    if (resetBtn) resetBtn.disabled = true;
+    try {
+      var data = await api('/api/analyze/assets/sfx/storage', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: String(nextPath || '') })
+      });
+      sfxStorage = {
+        path: String((data && data.path) || ''),
+        default_path: String((data && data.default_path) || ''),
+        is_custom: !!(data && data.is_custom),
+        writable: !data || data.writable !== false
+      };
+      renderSfxStorage();
+      toast(sfxStorage.is_custom ? 'SFX save folder updated.' : 'SFX save folder reset to default.');
+    } catch (error) {
+      toast(error.message || 'Could not update SFX save folder.', 'error');
+    } finally {
+      setSectionDisabled('anBrSfxFields', !$('anBrSfxEnabled').checked);
+      renderSfxStorage();
+    }
+  }
+
+  async function browseSfxStorage() {
+    var browseBtn = $('anBrSfxDirBrowseBtn');
+    if (browseBtn) browseBtn.disabled = true;
+    try {
+      var data = await api('/api/settings/browse-folder', { method: 'POST' });
+      if (data && data.status === 'success' && data.path) {
+        var input = $('anBrSfxDirInput');
+        if (input) input.value = String(data.path);
+        await saveSfxStorage(String(data.path));
+      }
+    } catch (error) {
+      toast(error.message || 'Could not open folder picker.', 'error');
+    } finally {
+      setSectionDisabled('anBrSfxFields', !$('anBrSfxEnabled').checked);
+      renderSfxStorage();
+    }
+  }
+
+  async function importSfxFromUrl() {
+    var input = $('anBrSfxUrlInput');
+    var button = $('anBrSfxImportBtn');
+    if (!input || !button) return;
+    var url = input.value.trim();
+    if (!url) {
+      toast('Paste a sound link first.', 'error');
+      return;
+    }
+    var original = button.textContent;
+    button.disabled = true;
+    button.textContent = 'Importing...';
+    try {
+      var data = await api('/api/analyze/assets/sfx/import-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: url })
+      });
+      await loadBrandingAssets();
+      if (data && data.asset_id) {
+        branding.sfxAssetId = String(data.asset_id);
+        $('anBrSfxEnabled').checked = true;
+        renderSfxList();
+      }
+      input.value = '';
+      saveBrandingConfig();
+      syncBrandingValues();
+      updateBrandingSummary();
+      updateBrandingPreview();
+      toast('SFX imported.');
+    } catch (error) {
+      toast(error.message || 'Could not import SFX from link.', 'error');
+    } finally {
+      button.textContent = original;
+      setSectionDisabled('anBrSfxFields', !$('anBrSfxEnabled').checked);
+    }
   }
 
   function syncBrandingValues() {
@@ -2364,6 +2530,11 @@
       var id = button.getAttribute('data-wm-preset');
       button.setAttribute('aria-pressed', String(id === cfg.watermark.preset));
     });
+
+    setSectionDisabled('anBrHeadlineFields', !cfg.headline.enabled);
+    setSectionDisabled('anBrWmFields', !cfg.watermark.enabled);
+    setSectionDisabled('anBrSfxFields', !cfg.audio.hook_sfx_enabled);
+    setSectionDisabled('anBrSubFields', !cfg.subtitle.enabled);
 
     updateFileNamePreview(cfg);
   }
@@ -2598,6 +2769,7 @@
       wrap.appendChild(input);
       host.appendChild(wrap);
     });
+    setSectionDisabled('anBrHeadlineFields', !$('anBrHeadlineEnabled').checked);
   }
 
   function brandingValidationError() {
@@ -2816,6 +2988,20 @@
       var file = event.target.files && event.target.files[0];
       if (file) uploadBrandingAsset('sfx', file);
     });
+    $('anBrSfxImportBtn').addEventListener('click', importSfxFromUrl);
+    $('anBrSfxUrlInput').addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        importSfxFromUrl();
+      }
+    });
+    $('anBrSfxDirBrowseBtn').addEventListener('click', browseSfxStorage);
+    $('anBrSfxDirSaveBtn').addEventListener('click', function () {
+      saveSfxStorage($('anBrSfxDirInput').value.trim());
+    });
+    $('anBrSfxDirResetBtn').addEventListener('click', function () {
+      saveSfxStorage('');
+    });
     $('anBrFontUploadBtn').addEventListener('click', function () {
       $('anBrFontFileInput').click();
     });
@@ -2839,6 +3025,7 @@
     });
 
     loadBrandingAssets();
+    loadSfxStorage();
   }
 
   /* ---------------- events & init ---------------- */

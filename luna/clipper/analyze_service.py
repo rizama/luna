@@ -288,6 +288,18 @@ def upload_branding_sfx(filename: str, data: bytes) -> Dict[str, Any]:
     return _asset_call(branding_assets.upload_sfx, filename, data)
 
 
+def get_sfx_storage() -> Dict[str, Any]:
+    return _asset_call(branding_assets.get_sfx_storage_info)
+
+
+def set_sfx_storage(path: str) -> Dict[str, Any]:
+    return _asset_call(branding_assets.set_sfx_storage_dir, path)
+
+
+def import_branding_sfx_url(url: str) -> Dict[str, Any]:
+    return _asset_call(branding_assets.import_sfx_from_url, url)
+
+
 def upload_branding_font(filename: str, data: bytes) -> Dict[str, Any]:
     return _asset_call(branding_assets.upload_font, filename, data)
 
