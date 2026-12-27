@@ -121,6 +121,7 @@ Rules:
 - `needs_context` and `may_cut_early` are mild negatives, not grounds for rejection; raw reactions and hot takes often need context. Cut-off endings are fixed later by the boundary polish step, so judge the moment, not the ending.
 - Notice `source="audience_peak"` candidates are high-retention spikes detected directly from viewer replays/reactions: promote them if the transcript proves a real viral moment, or reject them if it is an ad/intro.
 - Maximize variety: avoid picking two clips covering the same repeated point unless no better distinct moments remain.
+- Write `title` and `caption` as casual, punchy social hooks that stop the scroll (never stiff news-style summaries or meta descriptions), while staying 100% factual to the transcript.
 {focus_rule}{language_instruction}
 
 Answer with JSON only, using exact candidate `id` integers from the list:
@@ -194,16 +195,30 @@ def clip_language_instruction(lang: Optional[str] = None) -> str:
     resolved = normalize_clip_language(lang) or cfg_clip_language()
     if resolved == "en":
         return (
-            "Write every clip title (at most 8 words) and caption (1-2 plain sentences, "
-            "no hashtags, no emoji) strictly in natural English. Even if parts of the "
-            "transcript are in another language or non-Latin script, translate and adapt "
-            "the title and caption cleanly into natural English."
+            "Write every clip title (at most 8 words) and caption (1-2 short, punchy, "
+            "conversational sentences, no hashtags, no emoji) strictly in natural English "
+            "fit for TikTok/Reels/Shorts. Open directly with the sharpest hook, conflict, "
+            "reaction, or takeaway that stops the scroll or sparks comments. Do NOT write "
+            "dry summaries or meta lead-ins like \"In this clip, the speaker explains...\" "
+            "or \"This video discusses...\". Stay 100% factual to the transcript (never "
+            "invent claims or numbers). Even if parts of the transcript are in another "
+            "language or non-Latin script, translate and adapt cleanly into natural English."
         )
     return (
-        "Write every clip title (at most 8 words) and caption (1-2 plain sentences, "
-        "no hashtags, no emoji) strictly in natural, engaging Indonesian (Bahasa Indonesia). "
-        "Even if the transcript is in English or uses non-Latin script, translate and adapt "
-        "every clip title and caption cleanly into natural Indonesian."
+        "Write every clip title (at most 8 words) and caption (1-2 short, punchy, "
+        "conversational sentences, no hashtags, no emoji) strictly in casual, natural "
+        "Indonesian (Bahasa Indonesia) like a TikTok/Reels/Shorts creator, NOT stiff "
+        "textbook KBBI or news-article prose. Use easy everyday phrasing naturally "
+        "(e.g. \"ternyata\", \"bikin\", \"gak\", \"cuma\", \"parah\", \"serius\" sparingly; "
+        "never cringey/alay). Title must be a sharp, active curiosity hook accurate to "
+        "the clip. Caption must open straight with the most interesting hook, conflict, "
+        "reaction, or fact that stops the scroll or invites comments. Do NOT use stiff "
+        "report/summary lead-ins like \"Video ini membahas...\", \"Pembicara "
+        "menjelaskan...\", \"Berikut adalah momen...\", \"Di klip ini ia mengatakan...\", "
+        "or \"Hal ini menunjukkan...\". Stay 100% factual to the transcript (never invent "
+        "claims or numbers). Even if the transcript is in English or uses non-Latin "
+        "script, translate and adapt every clip title and caption cleanly into natural "
+        "Indonesian."
     )
 
 _EMOJI = re.compile(
