@@ -4798,6 +4798,68 @@ async def api_studio_upload_music(
                 pass
 
 
+@app.post("/api/studio/{project_id}/music/from-sfx")
+async def api_studio_music_from_sfx(project_id: str, request: Request):
+    from .clipper import branding_assets
+
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="JSON body must be an object")
+
+    asset_id = str(payload.get("asset_id") or "").strip()
+    if not asset_id:
+        raise HTTPException(status_code=400, detail="asset_id is required")
+    clip_id = str(payload.get("clip_id") or "").strip() or "clip"
+
+    try:
+        src_path = branding_assets.validate_sfx_asset(asset_id)
+    except branding_assets.AssetValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except branding_assets.AssetNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    display_name = os.path.basename(src_path)
+    for item in branding_assets.list_assets().get("sfx") or []:
+        if isinstance(item, dict) and item.get("asset_id") == asset_id:
+            cand_name = str(item.get("filename") or "").strip()
+            if cand_name:
+                display_name = os.path.basename(cand_name)
+            break
+
+    ext = os.path.splitext(src_path)[1].lower()
+    fd, tmp_path = tempfile.mkstemp(prefix="luna_sfx_", suffix=ext)
+    try:
+        os.close(fd)
+        shutil.copy2(src_path, tmp_path)
+        size = os.path.getsize(tmp_path)
+        result, err = await asyncio.to_thread(
+            studio_service.save_studio_music_from_file,
+            project_id,
+            clip_id,
+            display_name,
+            tmp_path,
+            size,
+        )
+        if err:
+            if err == "Project not found":
+                code = 404
+            elif "exceeds" in err.lower():
+                code = 413
+            else:
+                code = 400
+            raise HTTPException(status_code=code, detail=err)
+        return result
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 @app.get("/api/studio/{project_id}/music/{asset_name}")
 async def api_studio_get_music(project_id: str, asset_name: str):
     path = studio_service.get_studio_music_path(project_id, asset_name)

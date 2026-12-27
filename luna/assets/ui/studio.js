@@ -2670,6 +2670,114 @@ function getModalSliceSpan() {
   return Math.max(0.15, Math.min(m.totalDur || target, target));
 }
 
+async function attachUploadedMusicToClip(targetClip, uploaded, fallbackName, preExtracted = null) {
+  const targetClipId = targetClip.id;
+  let extracted = preExtracted;
+  const serverPeaks = Array.isArray(uploaded.peaks) && uploaded.peaks.length >= 16 ? uploaded.peaks : null;
+  if (serverPeaks) {
+    extracted = { duration: Number(uploaded.duration) || Number(extracted?.duration) || 0, peaks: serverPeaks };
+  } else if (!extracted) {
+    extracted = await extractPeaksFromUrl(uploaded.url);
+  }
+  const probedDur = Number(uploaded.duration) || 0;
+  const decodedDur = Number(extracted?.duration) || 0;
+  const realMusicDur = probedDur > 0.05 ? probedDur : decodedDur;
+  const stillActive = activeClip()?.id === targetClipId;
+
+  if (isFullVideoMode()) {
+    ensureFullVideoDefaults(targetClip);
+    const totalDur = computeTimelineLayout(targetClip).totalDur;
+    const safeMusicDur = realMusicDur > 0.15 ? realMusicDur : Math.min(totalDur, 30);
+
+    // Rule: open slice picker only when still on target clip, no audio placed yet, and music exceeds video length.
+    if (stillActive && targetClip.audioClips.length === 0 && safeMusicDur > totalDur + 0.5) {
+      state.editingAudioClipId = null;
+      state.draftMusic = {
+        name: uploaded.name || fallbackName,
+        assetName: uploaded.assetName,
+        url: uploaded.url,
+        totalDur: Number(safeMusicDur.toFixed(3)),
+        targetSpan: Number(totalDur.toFixed(3)),
+        sliceStart: 0,
+        volume: 35,
+        peaks: extracted.peaks,
+      };
+      openMusicModal(true);
+      return true;
+    }
+
+    const anchorTime = stillActive ? state.currentTime : 0;
+    const slot = findNextAudioSlot(targetClip, anchorTime, safeMusicDur);
+    if (!slot) {
+      showToast('Audio track is full — trim or delete a block first');
+      return false;
+    }
+    if (stillActive) pushFvHistory();
+    const newAc = makeAudioClip({
+      name: uploaded.name || fallbackName,
+      assetName: uploaded.assetName,
+      url: uploaded.url,
+      track: slot.track || 0,
+      sourceDur: safeMusicDur,
+      timelineStart: slot.start,
+      trimStart: 0,
+      trimEnd: Math.min(safeMusicDur, slot.span),
+      volume: 35,
+      fadeIn: 0,
+      fadeOut: 0,
+      keyframes: [],
+      peaks: extracted.peaks,
+    });
+    targetClip.audioClips.push(newAc);
+    targetClip.audioClips.sort((a, b) => (a.track - b.track) || (a.timelineStart - b.timelineStart));
+    if (stillActive) {
+      selectFvAudioClip(newAc.id);
+      syncClipAudioElement();
+      renderTracks();
+      updateFvExportInfo();
+    }
+    scheduleDraftSave();
+    showToast(
+      stillActive
+        ? `Added ${newAc.name} (${fmtMMSS(getAudioClipSpan(newAc))})`
+        : `Added ${newAc.name} to ${targetClip.name}`
+    );
+    return true;
+  }
+
+  const nextMusic = {
+    name: uploaded.name || fallbackName,
+    assetName: uploaded.assetName,
+    url: uploaded.url,
+    totalDur: realMusicDur > 0.05 ? Number(realMusicDur.toFixed(3)) : 0,
+    sliceStart: 0,
+    volume: 35,
+    peaks: extracted.peaks,
+  };
+
+  // AI Clipper mode: only open section picker when still on target clip and uploaded music exceeds clip length.
+  if (stillActive && canSliceMusic(targetClip, nextMusic)) {
+    state.editingAudioClipId = null;
+    state.draftMusic = nextMusic;
+    openMusicModal(true);
+  } else {
+    if (stillActive) state.draftMusic = null;
+    targetClip.music = nextMusic;
+    if (stillActive) {
+      syncClipAudioElement();
+      renderTracks();
+    }
+    scheduleDraftSave();
+    const durBadge = nextMusic.totalDur > 0.05 ? ` (${fmtMMSS(nextMusic.totalDur)})` : '';
+    showToast(
+      stillActive
+        ? `Music added${durBadge}: ${targetClip.music.name}`
+        : `Music added to ${targetClip.name}: ${targetClip.music.name}`
+    );
+  }
+  return true;
+}
+
 let musicUploading = false;
 async function onSelectMusicFile(ev) {
   const file = ev.target.files?.[0];
@@ -2712,112 +2820,365 @@ async function onSelectMusicFile(ev) {
       throw new Error(errData.detail || (fromVideo ? 'Could not extract audio from video' : 'Upload failed'));
     }
     const uploaded = await uploadRes.json();
-    const serverPeaks = Array.isArray(uploaded.peaks) && uploaded.peaks.length >= 16 ? uploaded.peaks : null;
-    if (serverPeaks) {
-      extracted = { duration: Number(uploaded.duration) || Number(extracted?.duration) || 0, peaks: serverPeaks };
-    } else if (!extracted) {
-      extracted = await extractPeaksFromUrl(uploaded.url);
-    }
-    const probedDur = Number(uploaded.duration) || 0;
-    const decodedDur = Number(extracted?.duration) || 0;
-    const realMusicDur = probedDur > 0.05 ? probedDur : decodedDur;
-    const stillActive = activeClip()?.id === targetClipId;
-
-    if (isFullVideoMode()) {
-      ensureFullVideoDefaults(targetClip);
-      const totalDur = computeTimelineLayout(targetClip).totalDur;
-      const safeMusicDur = realMusicDur > 0.15 ? realMusicDur : Math.min(totalDur, 30);
-
-      // Rule: open slice picker only when still on target clip, no audio placed yet, and music exceeds video length.
-      if (stillActive && targetClip.audioClips.length === 0 && safeMusicDur > totalDur + 0.5) {
-        state.editingAudioClipId = null;
-        state.draftMusic = {
-          name: uploaded.name || file.name,
-          assetName: uploaded.assetName,
-          url: uploaded.url,
-          totalDur: Number(safeMusicDur.toFixed(3)),
-          targetSpan: Number(totalDur.toFixed(3)),
-          sliceStart: 0,
-          volume: 35,
-          peaks: extracted.peaks,
-        };
-        openMusicModal(true);
-        return;
-      }
-
-      const anchorTime = stillActive ? state.currentTime : 0;
-      const slot = findNextAudioSlot(targetClip, anchorTime, safeMusicDur);
-      if (!slot) {
-        showToast('Audio track is full — trim or delete a block first');
-        return;
-      }
-      if (stillActive) pushFvHistory();
-      const newAc = makeAudioClip({
-        name: uploaded.name || file.name,
-        assetName: uploaded.assetName,
-        url: uploaded.url,
-        track: slot.track || 0,
-        sourceDur: safeMusicDur,
-        timelineStart: slot.start,
-        trimStart: 0,
-        trimEnd: Math.min(safeMusicDur, slot.span),
-        volume: 35,
-        fadeIn: 0,
-        fadeOut: 0,
-        keyframes: [],
-        peaks: extracted.peaks,
-      });
-      targetClip.audioClips.push(newAc);
-      targetClip.audioClips.sort((a, b) => (a.track - b.track) || (a.timelineStart - b.timelineStart));
-      if (stillActive) {
-        selectFvAudioClip(newAc.id);
-        syncClipAudioElement();
-        renderTracks();
-        updateFvExportInfo();
-      }
-      scheduleDraftSave();
-      showToast(
-        stillActive
-          ? `Added ${newAc.name} (${fmtMMSS(getAudioClipSpan(newAc))})`
-          : `Added ${newAc.name} to ${targetClip.name}`
-      );
-      return;
-    }
-
-    const nextMusic = {
-      name: uploaded.name || file.name,
-      assetName: uploaded.assetName,
-      url: uploaded.url,
-      totalDur: realMusicDur > 0.05 ? Number(realMusicDur.toFixed(3)) : 0,
-      sliceStart: 0,
-      volume: 35,
-      peaks: extracted.peaks,
-    };
-
-    // AI Clipper mode: only open section picker when still on target clip and uploaded music exceeds clip length.
-    if (stillActive && canSliceMusic(targetClip, nextMusic)) {
-      state.editingAudioClipId = null;
-      state.draftMusic = nextMusic;
-      openMusicModal(true);
-    } else {
-      if (stillActive) state.draftMusic = null;
-      targetClip.music = nextMusic;
-      if (stillActive) {
-        syncClipAudioElement();
-        renderTracks();
-      }
-      scheduleDraftSave();
-      const durBadge = nextMusic.totalDur > 0.05 ? ` (${fmtMMSS(nextMusic.totalDur)})` : '';
-      showToast(
-        stillActive
-          ? `Music added${durBadge}: ${targetClip.music.name}`
-          : `Music added to ${targetClip.name}: ${targetClip.music.name}`
-      );
-    }
+    await attachUploadedMusicToClip(targetClip, uploaded, file.name, extracted);
   } catch (err) {
     showToast(err.message || 'Could not upload audio');
   } finally {
     musicUploading = false;
+  }
+}
+
+// ============================================================
+// GLOBAL SFX LIBRARY & IMPORT BY LINK MODAL
+// ============================================================
+const sfxModalState = {
+  items: [],
+  playingAssetId: null,
+  storage: null,
+  busy: false,
+};
+
+function stopSfxPreview() {
+  const audio = document.getElementById('sfxModalPreviewAudio');
+  if (audio) {
+    try { audio.pause(); } catch (_) {}
+    try { audio.currentTime = 0; } catch (_) {}
+  }
+  sfxModalState.playingAssetId = null;
+  document.querySelectorAll('#sfxModalList [data-sfx-preview]').forEach((btn) => {
+    btn.textContent = 'Preview';
+    btn.setAttribute('aria-pressed', 'false');
+  });
+}
+
+function openSfxLibraryModal() {
+  const modal = document.getElementById('sfxLibraryModal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  if (typeof lucide !== 'undefined' && lucide.createIcons) lucide.createIcons();
+  const urlInput = document.getElementById('sfxModalUrlInput');
+  if (urlInput && !urlInput.dataset.enterBound) {
+    urlInput.dataset.enterBound = '1';
+    urlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        importSfxAndAdd();
+      }
+    });
+  }
+  const previewAudio = document.getElementById('sfxModalPreviewAudio');
+  if (previewAudio && !previewAudio.dataset.endedBound) {
+    previewAudio.dataset.endedBound = '1';
+    previewAudio.addEventListener('ended', () => stopSfxPreview());
+  }
+  Promise.all([loadSfxLibrary(), loadSfxStorage()]);
+  setTimeout(() => urlInput?.focus(), 0);
+}
+
+function closeSfxLibraryModal() {
+  stopSfxPreview();
+  const modal = document.getElementById('sfxLibraryModal');
+  if (modal) modal.classList.add('hidden');
+}
+
+function updateSfxStorageUI(data) {
+  sfxModalState.storage = data || null;
+  const input = document.getElementById('sfxModalDirInput');
+  const badge = document.getElementById('sfxModalDirBadge');
+  const resetBtn = document.getElementById('sfxModalDirResetBtn');
+  const isCustom = Boolean(data && data.is_custom);
+  if (input) {
+    input.value = isCustom ? (data.path || '') : '';
+    input.placeholder = (data && data.default_path) ? `Default: ${data.default_path}` : 'Default internal folder';
+  }
+  if (badge) {
+    badge.textContent = isCustom ? 'Custom' : 'Default';
+    badge.title = (data && data.path) ? data.path : '';
+  }
+  if (resetBtn) {
+    resetBtn.disabled = !isCustom;
+  }
+}
+
+async function loadSfxStorage() {
+  try {
+    const res = await fetch('/api/analyze/assets/sfx/storage');
+    if (!res.ok) return;
+    const data = await res.json();
+    updateSfxStorageUI(data);
+  } catch (_) {}
+}
+
+async function saveSfxStoragePath(pathValue) {
+  const saveBtn = document.getElementById('sfxModalDirSaveBtn');
+  const browseBtn = document.getElementById('sfxModalDirBrowseBtn');
+  const resetBtn = document.getElementById('sfxModalDirResetBtn');
+  const prevResetDisabled = resetBtn ? resetBtn.disabled : true;
+  if (saveBtn) saveBtn.disabled = true;
+  if (browseBtn) browseBtn.disabled = true;
+  if (resetBtn) resetBtn.disabled = true;
+  try {
+    const res = await fetch('/api/analyze/assets/sfx/storage', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: String(pathValue || '').trim() }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || 'Could not update SFX save folder');
+    }
+    updateSfxStorageUI(data);
+    showToast(data.is_custom ? 'SFX save folder updated' : 'SFX save folder reset to default');
+  } catch (err) {
+    if (resetBtn) resetBtn.disabled = prevResetDisabled;
+    showToast(err.message || 'Could not update SFX save folder', 3400, 'error');
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+    if (browseBtn) browseBtn.disabled = false;
+  }
+}
+
+function saveSfxStorageFromInput() {
+  const input = document.getElementById('sfxModalDirInput');
+  return saveSfxStoragePath(input ? input.value : '');
+}
+
+async function browseSfxStorageFolder() {
+  const browseBtn = document.getElementById('sfxModalDirBrowseBtn');
+  if (browseBtn) browseBtn.disabled = true;
+  try {
+    const res = await fetch('/api/settings/browse-folder', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || 'Could not open folder picker');
+    }
+    if (data.status === 'success' && data.path) {
+      const input = document.getElementById('sfxModalDirInput');
+      if (input) input.value = data.path;
+      await saveSfxStoragePath(data.path);
+    }
+  } catch (err) {
+    showToast(err.message || 'Could not open folder picker', 3200, 'error');
+  } finally {
+    if (browseBtn) browseBtn.disabled = false;
+  }
+}
+
+function makeSfxEl(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function renderSfxLibraryList(items) {
+  const listEl = document.getElementById('sfxModalList');
+  const emptyEl = document.getElementById('sfxModalEmpty');
+  const countEl = document.getElementById('sfxModalCount');
+  if (!listEl) return;
+
+  while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+  const safeItems = Array.isArray(items) ? items : [];
+  sfxModalState.items = safeItems;
+  if (countEl) countEl.textContent = safeItems.length ? `${safeItems.length} saved` : '';
+
+  if (!safeItems.length) {
+    if (emptyEl) emptyEl.classList.remove('hidden');
+    return;
+  }
+  if (emptyEl) emptyEl.classList.add('hidden');
+
+  for (const asset of safeItems) {
+    const row = makeSfxEl('div', 'flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#161616] border border-white/[0.06]');
+
+    const info = makeSfxEl('div', 'min-w-0 flex-1 basis-[140px] flex items-center gap-1.5');
+    const nameEl = makeSfxEl('span', 'text-xs text-neutral-100 truncate', asset.filename || asset.asset_id || 'SFX');
+    nameEl.title = asset.filename || asset.asset_id || '';
+    info.appendChild(nameEl);
+
+    if (asset.is_custom_dir === true) {
+      const tag = makeSfxEl('span', 'shrink-0 text-[9.5px] font-medium uppercase tracking-wide px-1.5 py-0.5 rounded border border-white/[0.14] text-neutral-300 bg-[#1f1f1f]', 'CUSTOM');
+      tag.title = asset.saved_dir || 'Custom folder';
+      info.appendChild(tag);
+    }
+
+    const durVal = Number(asset.duration);
+    const durText = Number.isFinite(durVal) && durVal > 0 ? `${durVal.toFixed(2)}s` : '';
+    const durEl = makeSfxEl('span', 'shrink-0 text-[10.5px] text-neutral-500 tabular-nums', durText);
+    info.appendChild(durEl);
+
+    const actions = makeSfxEl('div', 'flex items-center gap-1 shrink-0');
+
+    const previewBtn = makeSfxEl(
+      'button',
+      'h-6 px-2 rounded-md bg-[#1f1f1f] hover:bg-[#2a2a2a] border border-white/[0.08] text-[10.5px] font-medium text-neutral-200 transition cursor-pointer',
+      sfxModalState.playingAssetId === asset.asset_id ? 'Stop' : 'Preview'
+    );
+    previewBtn.type = 'button';
+    previewBtn.dataset.sfxPreview = asset.asset_id || '';
+    previewBtn.setAttribute('aria-pressed', sfxModalState.playingAssetId === asset.asset_id ? 'true' : 'false');
+    previewBtn.addEventListener('click', () => toggleSfxPreview(asset, previewBtn));
+
+    const useBtn = makeSfxEl(
+      'button',
+      'h-6 px-2 rounded-md bg-white text-black hover:bg-neutral-200 text-[10.5px] font-semibold transition cursor-pointer disabled:opacity-50',
+      'Use'
+    );
+    useBtn.type = 'button';
+    useBtn.dataset.sfxUse = asset.asset_id || '';
+    useBtn.addEventListener('click', () => useSfxAssetOnActiveClip(asset, useBtn));
+
+    const removeBtn = makeSfxEl(
+      'button',
+      'h-6 px-2 rounded-md bg-transparent hover:bg-red-500/15 border border-white/[0.08] text-[10.5px] font-medium text-red-400 transition cursor-pointer',
+      'Remove'
+    );
+    removeBtn.type = 'button';
+    removeBtn.dataset.sfxRemove = asset.asset_id || '';
+    removeBtn.addEventListener('click', () => removeSfxAsset(asset));
+
+    actions.appendChild(previewBtn);
+    actions.appendChild(useBtn);
+    actions.appendChild(removeBtn);
+
+    row.appendChild(info);
+    row.appendChild(actions);
+    listEl.appendChild(row);
+  }
+}
+
+async function loadSfxLibrary() {
+  try {
+    const res = await fetch('/api/analyze/assets');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || 'Could not load SFX library');
+    }
+    const data = await res.json();
+    renderSfxLibraryList(Array.isArray(data.sfx) ? data.sfx : []);
+  } catch (err) {
+    renderSfxLibraryList([]);
+    showToast(err.message || 'Could not load SFX library', 3200, 'error');
+  }
+}
+
+function toggleSfxPreview(asset, btnEl) {
+  const audio = document.getElementById('sfxModalPreviewAudio');
+  if (!audio || !asset || !asset.url) return;
+  if (sfxModalState.playingAssetId === asset.asset_id) {
+    stopSfxPreview();
+    return;
+  }
+  stopSfxPreview();
+  sfxModalState.playingAssetId = asset.asset_id;
+  audio.src = asset.url;
+  if (btnEl) {
+    btnEl.textContent = 'Stop';
+    btnEl.setAttribute('aria-pressed', 'true');
+  }
+  const playPromise = audio.play();
+  if (playPromise && typeof playPromise.catch === 'function') {
+    playPromise.catch(() => {
+      stopSfxPreview();
+    });
+  }
+}
+
+async function useSfxAssetOnActiveClip(asset, btnEl = null) {
+  const targetClip = activeClip();
+  if (!targetClip) {
+    showToast('Select a clip first before adding SFX', 3200, 'error');
+    return false;
+  }
+  if (!asset || !asset.asset_id) {
+    showToast('Invalid SFX asset', 3000, 'error');
+    return false;
+  }
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const res = await fetch(`/api/studio/${encodeURIComponent(PROJECT_ID)}/music/from-sfx`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clip_id: targetClip.id, asset_id: asset.asset_id }),
+    });
+    const uploaded = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(uploaded.detail || 'Could not add SFX to timeline');
+    }
+    const attached = await attachUploadedMusicToClip(targetClip, uploaded, asset.filename || 'SFX');
+    if (attached) closeSfxLibraryModal();
+    return attached;
+  } catch (err) {
+    showToast(err.message || 'Could not add SFX to timeline', 3400, 'error');
+    return false;
+  } finally {
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+async function importSfxAndAdd() {
+  const urlInput = document.getElementById('sfxModalUrlInput');
+  const importBtn = document.getElementById('sfxModalImportBtn');
+  const url = (urlInput ? urlInput.value : '').trim();
+  if (!url) {
+    showToast('Paste a MyInstants or direct audio URL first', 3000, 'error');
+    return;
+  }
+  if (!activeClip()) {
+    showToast('Select a clip first before adding SFX', 3200, 'error');
+    return;
+  }
+  if (sfxModalState.busy) return;
+  sfxModalState.busy = true;
+  const origLabel = importBtn ? importBtn.textContent : 'Import & Add';
+  if (importBtn) {
+    importBtn.disabled = true;
+    importBtn.textContent = 'Importing...';
+  }
+  try {
+    const res = await fetch('/api/analyze/assets/sfx/import-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    const imported = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(imported.detail || 'Could not import SFX from URL');
+    }
+    if (urlInput) urlInput.value = '';
+    await loadSfxLibrary();
+    await useSfxAssetOnActiveClip(imported);
+  } catch (err) {
+    showToast(err.message || 'Could not import SFX from URL', 3600, 'error');
+  } finally {
+    sfxModalState.busy = false;
+    if (importBtn) {
+      importBtn.disabled = false;
+      importBtn.textContent = origLabel;
+    }
+  }
+}
+
+async function removeSfxAsset(asset) {
+  if (!asset || !asset.asset_id) return;
+  const name = asset.filename || asset.asset_id;
+  const msg = asset.is_custom_dir === true
+    ? `Remove ${name} from Luna? The file in your custom folder will be kept.`
+    : `Remove ${name}?`;
+  if (!window.confirm(msg)) return;
+  try {
+    const res = await fetch(`/api/analyze/assets/sfx/${encodeURIComponent(asset.asset_id)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || 'Could not remove SFX');
+    }
+    if (sfxModalState.playingAssetId === asset.asset_id) stopSfxPreview();
+    await loadSfxLibrary();
+    showToast(asset.is_custom_dir === true ? `Removed ${name} from Luna` : `Removed ${name}`);
+  } catch (err) {
+    showToast(err.message || 'Could not remove SFX', 3200, 'error');
   }
 }
 
@@ -7102,6 +7463,11 @@ window.addEventListener('keydown', (e) => {
   if (reencodeConfirmResolver) {
     if (e.key === 'Escape') { e.preventDefault(); resolveReencodeConfirm(false); }
     else if (e.key === 'Enter') { e.preventDefault(); resolveReencodeConfirm(true); }
+    return;
+  }
+  const sfxModal = document.getElementById('sfxLibraryModal');
+  if (sfxModal && !sfxModal.classList.contains('hidden')) {
+    if (e.key === 'Escape') { e.preventDefault(); closeSfxLibraryModal(); }
     return;
   }
   const musicModal = document.getElementById('musicPickerModal');
