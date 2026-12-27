@@ -981,6 +981,7 @@
     var checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.checked = state.selectedOrder.indexOf(clip.clip_id) !== -1;
+    checkbox.title = 'Select for rendering (order kept for Merge)';
     checkbox.setAttribute('aria-label', 'Select clip for rendering: ' + (clip.title || clip.clip_id));
     checkbox.addEventListener('change', function () {
       if (checkbox.checked) {
@@ -994,7 +995,10 @@
 
     var main = el('div', { className: 'an-clip-main' });
     var titleRow = el('div', { className: 'an-clip-title-row' });
-    titleRow.appendChild(el('h4', { className: 'an-clip-title', text: clip.title || 'Highlight' }));
+    var titleText = clip.title || 'Highlight';
+    var titleEl = el('h4', { className: 'an-clip-title', text: titleText });
+    titleEl.title = titleText;
+    titleRow.appendChild(titleEl);
     var badge = el('span', { className: 'an-badge', text: Math.round(Number(clip.score) || 0) + '%' });
     badge.setAttribute('data-tier', scoreTier(clip.score));
     badge.title = 'Virality score';
@@ -1003,25 +1007,36 @@
     main.appendChild(titleRow);
 
     var meta = el('div', { className: 'an-clip-meta' });
-    meta.appendChild(el('span', { text: fmtTs(clip.start) + ' - ' + fmtTs(clip.end) + ' (' + fmtDuration(clip.duration) + ')' }));
-    meta.appendChild(el('span', { text: 'Hook ' + fmtTs(clip.hook_time) }));
+    meta.appendChild(el('span', { text: fmtTs(clip.start) + ' - ' + fmtTs(clip.end) + ' \u00b7 ' + fmtDuration(clip.duration) }));
     main.appendChild(meta);
 
     if (clip.reason) main.appendChild(el('p', { className: 'an-clip-reason', text: clip.reason }));
 
     var quotes = Array.isArray(clip.key_quotes) ? clip.key_quotes.filter(Boolean) : [];
-    if (quotes.length) {
-      var list = el('ul', { className: 'an-quotes' });
-      quotes.forEach(function (quote) {
-        list.appendChild(el('li', { text: quote }));
-      });
-      main.appendChild(list);
-    }
-
-    if (clip.transcript_text) {
-      var details = el('details', { className: 'an-transcript-details' });
-      details.appendChild(el('summary', { text: 'Transcript inside this clip' }));
-      details.appendChild(el('p', { text: clip.transcript_text }));
+    var hasTranscript = !!clip.transcript_text;
+    if (quotes.length || hasTranscript) {
+      var summaryLabel;
+      if (quotes.length && hasTranscript) {
+        summaryLabel = 'Details \u00b7 ' + quotes.length + (quotes.length === 1 ? ' quote' : ' quotes') + ' \u00b7 Transcript';
+      } else if (quotes.length) {
+        summaryLabel = 'Quotes (' + quotes.length + ')';
+      } else {
+        summaryLabel = 'Transcript';
+      }
+      var details = el('details', { className: 'an-clip-details' });
+      details.appendChild(el('summary', { text: summaryLabel }));
+      var detailsBody = el('div', { className: 'an-clip-details-body' });
+      if (quotes.length) {
+        var list = el('ul', { className: 'an-quotes' });
+        quotes.forEach(function (quote) {
+          list.appendChild(el('li', { text: quote }));
+        });
+        detailsBody.appendChild(list);
+      }
+      if (hasTranscript) {
+        detailsBody.appendChild(el('p', { className: 'an-transcript-text', text: clip.transcript_text }));
+      }
+      details.appendChild(detailsBody);
       main.appendChild(details);
     }
 
@@ -1035,6 +1050,7 @@
     var markButton = smallButton(clip.marked ? 'Unmark' : 'Mark', function () {
       toggleMark(clip, markButton);
     });
+    markButton.title = 'Bookmark clip (saved for filter & export)';
     markButton.setAttribute('aria-pressed', clip.marked ? 'true' : 'false');
     actions.appendChild(markButton);
     actions.appendChild(smallButton('Trim', function () { openTrimmer(clip); }, 'Trim clip bounds'));
