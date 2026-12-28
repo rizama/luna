@@ -13882,4 +13882,61 @@ setTimeout(() => {
   if (typeof initAllGlidingIndicators === 'function') {
     initAllGlidingIndicators();
   }
+  initLunaBackToTop();
 }, 0);
+
+function initLunaBackToTop() {
+  const btn = document.getElementById('lunaBackToTopBtn');
+  if (!btn || btn.dataset.bound === '1') return;
+  btn.dataset.bound = '1';
+
+  const THRESHOLD = 360;
+  const resultsEl = document.getElementById('resultsShowcase');
+  const clipperWrap = document.getElementById('clipperWorkflowContainer');
+  const clipperViewport = document.getElementById('clipperCanvasViewport');
+
+  function activeScrollSurface() {
+    if (clipperWrap && !clipperWrap.classList.contains('hidden') && clipperViewport) {
+      return clipperViewport;
+    }
+    if (resultsEl && !resultsEl.classList.contains('hidden')) {
+      return window;
+    }
+    return null;
+  }
+
+  function readScrollTop(surface) {
+    if (!surface) return 0;
+    if (surface === window) {
+      return window.scrollY || document.documentElement.scrollTop || 0;
+    }
+    return surface.scrollTop || 0;
+  }
+
+  function syncVisibility() {
+    const surface = activeScrollSurface();
+    const show = Boolean(surface && readScrollTop(surface) > THRESHOLD);
+    btn.classList.toggle('is-visible', show);
+    btn.setAttribute('aria-hidden', show ? 'false' : 'true');
+    btn.setAttribute('tabindex', show ? '0' : '-1');
+  }
+
+  btn.addEventListener('click', () => {
+    const surface = activeScrollSurface();
+    if (!surface) return;
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    surface.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+  });
+
+  window.addEventListener('scroll', syncVisibility, { passive: true });
+  window.addEventListener('resize', syncVisibility, { passive: true });
+  if (clipperViewport) {
+    clipperViewport.addEventListener('scroll', syncVisibility, { passive: true });
+  }
+  if (typeof MutationObserver === 'function') {
+    const mo = new MutationObserver(syncVisibility);
+    if (resultsEl) mo.observe(resultsEl, { attributes: true, attributeFilter: ['class'] });
+    if (clipperWrap) mo.observe(clipperWrap, { attributes: true, attributeFilter: ['class'] });
+  }
+  syncVisibility();
+}

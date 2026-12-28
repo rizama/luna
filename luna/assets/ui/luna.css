@@ -7006,6 +7006,146 @@ html[data-theme="light"] .hero-highlight-spotlight {
   background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='16' height='16' fill='none'%3E%3Ccircle fill='%23171717' id='pattern-circle' cx='10' cy='10' r='2.5'%3E%3C/circle%3E%3C/svg%3E") !important;
 }
 
+/* ---------- AI Clipper Results Showcase Scrollbar (dark & light) ---------- */
+
+html:has(#resultsShowcase:not(.hidden)),
+body:has(#resultsShowcase:not(.hidden)) {
+  scrollbar-width: auto;
+  -ms-overflow-style: auto;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  html:has(#resultsShowcase:not(.hidden)),
+  body:has(#resultsShowcase:not(.hidden)) {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+  }
+
+  html[data-theme="light"]:has(#resultsShowcase:not(.hidden)),
+  html[data-theme="light"] body:has(#resultsShowcase:not(.hidden)) {
+    scrollbar-color: rgba(0, 0, 0, 0.24) transparent;
+  }
+}
+
+html:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar,
+body:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+  height: 8px;
+}
+
+html:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-track,
+body:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-thumb,
+body:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.22);
+  border-radius: 9999px;
+}
+
+html:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-thumb:hover,
+body:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.36);
+}
+
+html[data-theme="light"]:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-thumb,
+html[data-theme="light"] body:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-thumb {
+  background-color: rgba(0, 0, 0, 0.22);
+}
+
+html[data-theme="light"]:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-thumb:hover,
+html[data-theme="light"] body:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(0, 0, 0, 0.36);
+}
+
+html:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-corner,
+body:has(#resultsShowcase:not(.hidden))::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ---------- Back to Top Button (AI Clipper Results & Canvas) ---------- */
+
+.luna-back-to-top {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 55;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(18, 18, 18, 0.92);
+  color: #fafafa;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(8px);
+  pointer-events: none;
+  transition: opacity 180ms ease, transform 180ms ease, background 150ms ease, border-color 150ms ease, bottom 180ms ease;
+}
+
+.luna-back-to-top.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.luna-back-to-top:hover {
+  background: rgba(34, 34, 34, 0.96);
+  border-color: rgba(255, 255, 255, 0.32);
+}
+
+.luna-back-to-top:focus-visible {
+  outline: 2px solid #fafafa;
+  outline-offset: 2px;
+}
+
+html[data-theme="light"] .luna-back-to-top {
+  border-color: rgba(0, 0, 0, 0.16);
+  background: rgba(255, 255, 255, 0.95);
+  color: #171717;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.14);
+}
+
+html[data-theme="light"] .luna-back-to-top:hover {
+  background: #f0f0f0;
+  border-color: rgba(0, 0, 0, 0.28);
+}
+
+html[data-theme="light"] .luna-back-to-top:focus-visible {
+  outline-color: #171717;
+}
+
+body:has(#toastNotification:not(:empty)) .luna-back-to-top {
+  bottom: 84px;
+}
+
+@media (max-width: 720px) {
+  .luna-back-to-top {
+    right: 14px;
+    bottom: 16px;
+    width: 38px;
+    height: 38px;
+  }
+
+  body:has(#toastNotification:not(:empty)) .luna-back-to-top {
+    bottom: 78px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .luna-back-to-top {
+    transition: none;
+    transform: none;
+  }
+}
+
 html[data-theme="light"] .clipper-flow-node {
   background: transparent !important;
   border: 0 !important;

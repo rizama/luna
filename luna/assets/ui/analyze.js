@@ -3187,10 +3187,31 @@
     initBranding();
   }
 
+  function initBackToTop() {
+    var btn = $('anBackToTopBtn');
+    if (!btn) return;
+    var THRESHOLD = 360;
+    function syncVisibility() {
+      var y = window.scrollY || document.documentElement.scrollTop || 0;
+      var show = y > THRESHOLD;
+      btn.classList.toggle('is-visible', show);
+      btn.setAttribute('aria-hidden', show ? 'false' : 'true');
+      btn.setAttribute('tabindex', show ? '0' : '-1');
+    }
+    btn.addEventListener('click', function () {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    });
+    window.addEventListener('scroll', syncVisibility, { passive: true });
+    window.addEventListener('resize', syncVisibility, { passive: true });
+    syncVisibility();
+  }
+
   function init() {
     applyTheme(currentTheme(), false);
     initShell();
     initEvents();
+    initBackToTop();
     loadHistory();
 
     var hash = window.location.hash || '';
